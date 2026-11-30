@@ -49,7 +49,7 @@ All local firmware, cryptographic, and official-tool reverse-engineering stages 
 | Using `ENG DA_BR.bin` or `ENG preloader_degas.bin` to bypass BROM SLA | `ENG DA` skips Stage-2 DA SLA only; `ENG PL` never executes while stuck in BROM `0003` (`F0: 102B 0000`) | `test_xiaomi_auth_and_da_offline.py` + `COM8` run |
 | Patching `account_auth.exe` `IDS_36` (`certifiedUser`) locally | `QueryAuthSignature` (`0x413b50`) already calls `ahaFlash` regardless of `IDS_36`; Xiaomi server rejects non-ASC accounts | `account_auth.exe` disassembly (`0x451908`, `0x413b50`) |
 | `mtkclient` `sla_keys.py` (`36` BROM, `8` DA) & `BYPASS/*` blobs | `0` public modulus matches against Xiaomi `.auth`; `test.bin.bak` is ARM32 | SHA-256 modulus comparison |
-| `mtkclient` `Heapbait` / disabled `KamakiriPl` | `Heapbait` runs after `upload_da1()` (`0x1D0D` blocks before DA1); `KamakiriPl` is commented out (`xflash_lib.py`) | `mtkclient` source + `k4lp` `35-20` |
+| `mtkclient` `Carbonara` / `Heapbait` (`heapb8`) / `KamakiriPl` | `Carbonara` patched in both `ENG` & `STOCK` DA1; `Heapbait` patched in `STOCK` DA2 and both run post-`upload_da1()` (`0x1D0D` blocks before DA1); `KamakiriPl` disabled | `31-22-30-11-2026-carbonara-heapb8-and-degas-da-check.md` |
 | `CVE-2026-20435` (`MSV-6118`) | Preloader-only unauthenticated ID leak (`0xE1`/`0xE7`), not BROM code execution | `35-20` + MediaTek March 2026 Bulletin |
 | `CVE-2026-20553` (`MSV-10166`) | Download Agent (DA) OOB write — post-`0xE3` only | MediaTek Nov 2026 Bulletin |
 | Bootloader fixed HMAC key (`/v1/unlock/*`) | Wrong API family; rejected by `/api/v1/mtk/flash/ahaFlash` | `k4lp` `MASTERPROGRESS.md §5.2` |
@@ -81,3 +81,4 @@ All local firmware, cryptographic, and official-tool reverse-engineering stages 
 - `16-22-30-11-2026-mt6897-repo-audit-and-public-cves.md` — Audit of `k4lp/mt6897-unlock-attempt`, `mtkclient` `0/44` key matches, `CVE-2026-20435` & `CVE-2026-20553`.
 - `21-22-30-11-2026-public-repo-initialized.md` — Initial public repo publish (`a56a719`).
 - `25-22-30-11-2026-global-reporting-rule-added.md` — Confirmed public visibility and persisted global standing reporting rule.
+- `31-22-30-11-2026-carbonara-heapb8-and-degas-da-check.md` — Verified `Carbonara`/`heapb8`/`fenrir`/`kaeru` stages vs `degas` `ENG`/`STOCK` `DA_BR.bin` (`STOCK` patched against both `Carbonara` and `HeapBait`).

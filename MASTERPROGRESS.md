@@ -1,0 +1,73 @@
+# MASTER PROGRESS — Xiaomi 14T (degas / MT6897) Recovery
+
+**Last updated:** 2026-11-30
+**Target:** Xiaomi 14T (`degas`), MediaTek `MT6897` (`hw_code=0x1203`, `hw_sub_code=0x8a00`, `hw_ver=0xca00`)
+**Cross-reference:** [`k4lp/mt6897-unlock-attempt`](https://github.com/k4lp/mt6897-unlock-attempt)
+
+---
+
+## 0. Goal & Hardware Baseline
+
+| Parameter | Observed Value |
+| --- | --- |
+| **Model / Codename** | Xiaomi 14T / `degas` |
+| **SoC** | MediaTek Dimensity 8300-Ultra (`MT6897`, AArch64) |
+| **USB Enumeration** | `MediaTek USB Port` (`VID_0E8D&PID_0003`) |
+| **Security Flags (`0xD8`)** | `0x000000E7` (`SBC=True`, `SLA=True`, `DAA=True`) |
+| **BROM Boot Error (`0xDF`)** | `F0: 102B 0000` / `F7: 0000 0000` / `V0: 0000 0000 [0001]` |
+| **SOC_ID** | `<SOC_ID>` |
+
+---
+
+## 1. Current Summary
+
+All local firmware, cryptographic, and official-tool reverse-engineering stages are complete and verified.
+1. `FACTORY-DEGAS-0801` ENG `DA_BR.bin` (`2024-04-24`) removes Stage-2 `sla_ex_cmd` checks and is RSA-PSS verified by SPFT V6's `auth_sv5.auth @ 0x6d0`.
+2. On live hardware (`COM8`), BootROM `0xE2` accepts SPFT V6 `auth_sv5.auth` (`chk=0x30da`, `st2=0x0`), leaving **only** hardware BootROM `0xE3` SLA (`0x1D0D` before `0xD7`).
+3. Reverse engineering of `account_auth.exe` (`6.3.706.22`) proves the `您的账号没有刷机权限` (`IDS_36`) denial is enforced server-side on `certifiedUser` inside `/api/v1/mtk/flash/ahaFlash`, with client fallback `"SLA\0"` -> `0x701E` in `flash.dll`.
+4. All public/leaked RSA keys in `mtkclient` (`36` BROM + `8` DA) were checked against `.auth` public moduli (`0` matches).
+
+---
+
+## 2. Pipeline Status
+
+| Phase | Task | Status | Notes |
+| --- | --- | --- | --- |
+| **0** | ENG vs Stock `degas` ROM & archive audit | **DONE** | See `18-15-30-11-2026-eng-rom-and-spft6-static-audit.md` |
+| **1** | `SP_Flash_Tool_V6` + `account_auth.exe` RE & live `COM8` test | **DONE** | See `08-22-30-11-2026-account-auth-certifieduser-and-live-com8.md` |
+| **2** | Audit `k4lp/mt6897-unlock-attempt` & public CVEs | **DONE** | See `16-22-30-11-2026-mt6897-repo-audit-and-public-cves.md` |
+| **3** | Alternative non-destructive BROM diagnostics (USB descriptors / Linux `libusb` CDC vs Preloader diff) | **OPEN** | Untested area explicitly noted by `k4lp` (`35-20`) |
+| **4** | Authorized DA session / GPT / Partition recovery | **BLOCKED** | Requires `0xE3` SLA signature (ASC/service) or Preloader/BROM entry |
+
+---
+
+## 3. Dead Ends Already Proven (Do Not Repeat)
+
+| Dead End | Why Blocked / Result | Verified In |
+| --- | --- | --- |
+| Generic/DA brute-force (`82` DAs x `4` `.auth`) | `0x1D0D` (`SLA_BLOCK`) / `DA_SEND_FAIL` | `k4lp` `brute_results.log` + live `COM8` `0xD7` test |
+| Using `ENG DA_BR.bin` or `ENG preloader_degas.bin` to bypass BROM SLA | `ENG DA` skips Stage-2 DA SLA only; `ENG PL` never executes while stuck in BROM `0003` (`F0: 102B 0000`) | `test_xiaomi_auth_and_da_offline.py` + `COM8` run |
+| Patching `account_auth.exe` `IDS_36` (`certifiedUser`) locally | `QueryAuthSignature` (`0x413b50`) already calls `ahaFlash` regardless of `IDS_36`; Xiaomi server rejects non-ASC accounts | `account_auth.exe` disassembly (`0x451908`, `0x413b50`) |
+| `mtkclient` `sla_keys.py` (`36` BROM, `8` DA) & `BYPASS/*` blobs | `0` public modulus matches against Xiaomi `.auth`; `test.bin.bak` is ARM32 | SHA-256 modulus comparison |
+| `mtkclient` `Heapbait` / disabled `KamakiriPl` | `Heapbait` runs after `upload_da1()` (`0x1D0D` blocks before DA1); `KamakiriPl` is commented out (`xflash_lib.py`) | `mtkclient` source + `k4lp` `35-20` |
+| `CVE-2026-20435` (`MSV-6118`) | Preloader-only unauthenticated ID leak (`0xE1`/`0xE7`), not BROM code execution | `35-20` + MediaTek March 2026 Bulletin |
+| `CVE-2026-20553` (`MSV-10166`) | Download Agent (DA) OOB write — post-`0xE3` only | MediaTek Nov 2026 Bulletin |
+| Bootloader fixed HMAC key (`/v1/unlock/*`) | Wrong API family; rejected by `/api/v1/mtk/flash/ahaFlash` | `k4lp` `MASTERPROGRESS.md §5.2` |
+| Corrupt/incomplete archives (`OS1.0.12.0 EEA .tgz`, `degas_eng_parts`) | `.tgz` fails gzip (`Error -3`); `.part` lacks ZIP EOCD (contents match extracted ENG dir) | `test_xiaomi_auth_and_da_offline.py` |
+| Sending `0xE3` after `0xD7 -> 0x1D0D` without power cycle | BROM stops responding over USB CDC (`echo_fail` / `Write timeout`) | Live `COM8` run + follow-up `0xFD` probe |
+
+---
+
+## 4. Resume Checklist
+
+1. Read `MASTERPROGRESS.md` and latest `mm-hh-DD-MM-YYYY-*.md` first.
+2. Before any live USB probe, ensure `SPFlashToolV6.exe` is closed and re-enter BROM cleanly (`Vol+` + `Vol-` + USB plug).
+3. Run offline check suite after any edit to `tools/brom_probe/`:
+   ```powershell
+   python tools\brom_probe\test_xiaomi_auth_and_da_offline.py
+   ```
+4. For read-only BROM challenge capture (`0xE3` without triggering `0x1D0D` USB hang):
+   ```powershell
+   python tools\brom_probe\test_com8_eng_da.py --wait 60 --auth auth_sv5 --probe-sla
+   ```
+5. Record every completed action or test in a new `mm-hh-DD-MM-YYYY-<topic>.md` file and update `MASTERPROGRESS.md`.

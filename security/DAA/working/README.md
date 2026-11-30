@@ -1,0 +1,16 @@
+# DAA — Verified Signatures & DA Comparison
+
+## Offline RSA-PSS SHA-256 Matrix (`Executed`)
+
+| DA Binary | Build Tag | Size | `flash.xml` Stage-2 SLA | Verified By Key Slot (`salt=32`) |
+| --- | --- | --- | --- | --- |
+| `degas` ENG `DA_BR.bin` (`FACTORY-DEGAS-0801`) | `MTK_DA_v6_2024-04-24 18:16:16` | `1,216,244` B (`reg[0]=785,144` B @ `0x2000000`) | **Absent** (no `sla_ex_cmd`, no `SECURITY-SET-FLASH-POLICY`) | `SPFT V6 auth_sv5.auth @ 0x6d0` (`sha256[:16]=07ac65a4b324a12b`) |
+| `degas` Stock `DA_BR.bin` (`OS3.0.305.0.WNEMIXM`) | `MTK_DA_v6_2025-07-14 14:04:57` | `1,240,020` B (`reg[0]=789,752` B @ `0x2000000`) | **Present** (`sla_ex_cmd`, `rnd_socid`, `SECURITY-SET-FLASH-POLICY`) | `new_auth_sv5.auth @ 0x6d0` (`sha256[:16]=9a106376945f6b30`) |
+
+## Key Slot Structure in `.auth` Files (`Observed`)
+- `0x2b8` (`sha256[:16]=feb9ea7663bfb677`): identical across all four inspected `.auth` files (`spft6_auth_sv5`, `cf_auth_sv5`, `cf_old_auth_sv5`, `cf_new_auth_sv5`).
+- `0x4c4`: differs between legacy `auth_sv5` (`bf9d869b4cf7d992`) and `new_auth_sv5` (`e2f9543a29662458`).
+- `0x6d0`: DAA verification key signing both `reg[0]` (`0x2000000`) and `reg[2]` (`0x40000000`) of the matched `DA_BR.bin`.
+
+## Practical Meaning
+Pairing `SPFT V6 auth_sv5.auth` with `degas` ENG `DA_BR.bin` eliminates Stage-2 DA SLA once BROM `0xE3` is satisfied, because `0xE2` accepts `auth_sv5.auth` (`0x0000`) and `auth_sv5.auth @ 0x6d0` cryptographically verifies ENG `DA_BR.bin`.

@@ -1,0 +1,56 @@
+# Local temp / downloads
+.tmp_tools/
+tmp/
+*.tmp
+
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.venv/
+venv/
+
+# Large firmware images & archives (keep locally in D:\PortWork\stock)
+firmware/
+firmware/**
+*.img
+*.bin
+*.tgz
+*.tar
+*.gz
+*.zip
+*.rar
+*.part*
+
+# Proprietary auth blobs, executables, DLLs, and local logs
+*.auth
+*.exe
+*.dll
+*.sys
+*.pdb
+*.log
+*.sqlite
+*.sqlite3
+*.db
+
+# Ghidra project databases (keep text exports / scripts only)
+**/*.rep/
+**/*.gpr
+**/*.gbf
+**/~index.dat
+**/~index.bak
+**/~journal.bak
+
+# Personal sessions, tokens, captures, and screenshots
+sessions/
+*.png
+*.jpg
+*.jpeg
+
+# OS noise
+Thumbs.db
+Desktop.ini
+.DS_Store
+*.swp
+*~

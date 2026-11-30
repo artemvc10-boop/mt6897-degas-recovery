@@ -25,3 +25,8 @@
 12. `0xDD` (`BROM_DEBUGLOG`) -> echoes `0xdd`, `len=0` (non-halting).
 13. `0xDA` (`brom_register_access`, `mode=0` read at `0x0`) -> `st1=0x0`, zeroed bytes (`00000000` for `len=4`), `st2=0x0` (zero-stub; non-zero addresses return `0x1D1A`).
 14. **All above queries + `0xD0`/`0xD1` (`0x1D08`) leave BROM VCOM synced** (`0xFD` returns `0x1203` cleanly afterward).
+
+## USB / CDC Port Behavior (`Executed`)
+- Enumerates on Windows `usb2ser.sys` (`wdm_usb` v3.0.1512.0) at **High-Speed (`480 Mbps`)** despite `bcdUSB=0x0110`; endpoints: `EP 0x83` IN INT `64B`, `EP 0x81` IN BULK `512B`, `EP 0x01` OUT BULK `512B`; `iMfg=iProd=iSN=0`, `String[1..2]` (`comm_if`/`data_if`) declare `bLength=38` (overrunning adjacent descriptor bytes), while `DeviceQualifier`, `OtherSpeedConfig`, and `String[3]` STALL on EP0 (`err=31`).
+- Ignores host baud rate (`9600`/`115200`/`921600` all ~`0.13 ms`), ignores `DTR`/`RTS` and `SendBreak(50ms)`, holds idle/active USB sessions >14 min without WDT disconnect, and yields `0.057–0.154 ms` (median `0.107 ms`) `0xFD` round-trip latency.
+- Post-handshake, `A0`/`0A`/`50`/`05` and unhandled 1-byte opcodes echo verbatim (`a0`/`0a`/`50`/`05`/`00`); invalid/short `0xE3` response length (`4`) cleanly aborts `0xE3` with `0x701E` back to the command loop (repeat `0xE3` then returns `0x1D0C`, while `0xD1` remains blocked at `0x1D08`).

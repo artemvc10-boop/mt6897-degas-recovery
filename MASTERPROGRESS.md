@@ -36,7 +36,7 @@ All local firmware, cryptographic, and official-tool reverse-engineering stages 
 | **0** | ENG vs Stock `degas` ROM & archive audit | **DONE** | See `18-15-30-11-2026-eng-rom-and-spft6-static-audit.md` |
 | **1** | `SP_Flash_Tool_V6` + `account_auth.exe` RE & live `COM8` test | **DONE** | See `08-22-30-11-2026-account-auth-certifieduser-and-live-com8.md` |
 | **2** | Audit `k4lp/mt6897-unlock-attempt` & public CVEs | **DONE** | See `16-22-30-11-2026-mt6897-repo-audit-and-public-cves.md` |
-| **3** | Alternative non-destructive BROM diagnostics (USB descriptors / Linux `libusb` CDC vs Preloader diff) | **OPEN** | Untested area explicitly noted by `k4lp` (`35-20`) |
+| **3** | Live `watch_degas_usb.py` transient PID check + `probe_brom_readonly.py` full read sweep | **READY (TOOLS WRITTEN)** | Static `degas` PL diff done (`38-22`); awaiting clean USB replug for live runs |
 | **4** | Authorized DA session / GPT / Partition recovery | **BLOCKED** | Requires `0xE3` SLA signature (ASC/service) or Preloader/BROM entry |
 
 ---
@@ -66,11 +66,15 @@ All local firmware, cryptographic, and official-tool reverse-engineering stages 
    ```powershell
    python tools\brom_probe\test_xiaomi_auth_and_da_offline.py
    ```
-4. For read-only BROM challenge capture (`0xE3` without triggering `0x1D0D` USB hang):
+4. For transient Preloader/Fastboot enumeration checks across no-button / `Vol-` / `Vol+` plugs:
    ```powershell
-   python tools\brom_probe\test_com8_eng_da.py --wait 60 --auth auth_sv5 --probe-sla
+   python tools\brom_probe\watch_degas_usb.py --seconds 45
    ```
-5. Record every completed action or test in a new `mm-hh-DD-MM-YYYY-<topic>.md` file and update `MASTERPROGRESS.md`.
+5. For non-halting BROM query sweep + clean `0xE3` challenge read (without `0xD7`):
+   ```powershell
+   python tools\brom_probe\probe_brom_readonly.py --wait 60 --auth D:\MiFlashPro\SP_Flash_Tool_V6\auth_sv5.auth --probe-sla
+   ```
+6. Record every completed action or test in a new `mm-hh-DD-MM-YYYY-<topic>.md` file and update `MASTERPROGRESS.md`.
 
 ---
 
@@ -82,3 +86,4 @@ All local firmware, cryptographic, and official-tool reverse-engineering stages 
 - `21-22-30-11-2026-public-repo-initialized.md` — Initial public repo publish (`a56a719`).
 - `25-22-30-11-2026-global-reporting-rule-added.md` — Confirmed public visibility and persisted global standing reporting rule.
 - `31-22-30-11-2026-carbonara-heapb8-and-degas-da-check.md` — Verified `Carbonara`/`heapb8`/`fenrir`/`kaeru` stages vs `degas` `ENG`/`STOCK` `DA_BR.bin` (`STOCK` patched against both `Carbonara` and `HeapBait`).
+- `38-22-30-11-2026-degas-preloader-diff-and-usb-probe-tools.md` — Root `.img` vs `OS305` diff, AArch64 `ENG`/`OS305` preloader disassembly, `3.0.1512.0` driver audit, and `watch_degas_usb.py` / `probe_brom_readonly.py`.

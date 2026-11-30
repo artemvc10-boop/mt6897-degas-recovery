@@ -1,6 +1,7 @@
 # Preloader — Status on `degas` (MT6897)
 
 ## Observed State on Device
+- Live `watch_degas_usb.py --seconds 60` (`40ms` step) across normal plug, `Vol-`, `Vol+`, and `Vol+ + Vol-` produced **exclusively** `USB\VID_0E8D&PID_0003` (`COM8`) — **zero** transient `0E8D:2000` (PreLoader), `0E8D:2001` (DA), or `18D1:D00D` (Fastboot) enumerations.
 - `0xFE` confirms `brom connection. not preloader`.
 - `0xDF` (`BROM_LOG`) shows `F0: 102B 0000`, `V0: 0000 0000 [0001]` (BROM wakes up cleanly and traps into USB download without handoff to Preloader/BL).
 - Because Preloader never boots on the bricked device (`VID_0E8D&PID_0003` only), the local `FACTORY-DEGAS-0801` `preloader_degas.bin` (`774,284` B, `load=0x2000f10`, `0x2009678`: `usbdl_vfy_da:disabled`) never runs.

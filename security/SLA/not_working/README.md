@@ -16,6 +16,11 @@ Disassembly of `D:\MiFlashPro\SP_Flash_Tool_V6` binaries (`SPFlashToolV6.exe` v6
 5. **Crucial finding:** `SLA_Challenge` (`0x1000a6d0`) and `QueryAuthSignature` (`0x413b50`) **do not enforce `IDS_36` locally** — `QueryAuthSignature` still sends `POST /api/v1/mtk/flash/ahaFlash` (`flashToken`), and Xiaomi's remote HSM rejects non-service-center accounts (`code != 0`).
 6. When `SLA_Challenge` returns non-zero (`!= 0`), `flash.dll` (`BootRom::qualify_host`, `0x100085b2..0x100085cf`, raw `0x79b2`) substitutes 4 bytes (`"SLA\0"` at `0x100e4724`) and transmits `00 00 00 04`, causing BROM `0xE3` to reply `0x701E` (`BROM_SCMD_SLA error. code 0x701E`).
 
-## 2. Public `mtkclient` RSA Key Check (`Executed`)
+## 2. Clean Pre-`0xD7` Challenge Capture on Live `COM8` (`Observed`)
+Running `probe_brom_readonly.py --probe-sla` **before** any `0xD7` command returns cleanly:
+- `st1=0x0`, `clen=16`, challenge = `<SLA_CHALLENGE_16_BYTES>`.
+- Confirms `0xE3` challenge generation operates normally in BROM (`echo_fail` in prior sessions happened strictly because `0xD7 -> 0x1D0D` had already halted the BROM VCOM command loop).
+
+## 3. Public `mtkclient` RSA Key Check (`Executed`)
 Comparing SHA-256 of all public RSA moduli (`0x2b8`, `0x4c4`, `0x6d0`) in `spft6_auth_sv5.auth`, `cf_auth_sv5.auth`, and `cf_new_auth_sv5.auth` against `mtkclient`'s `brom_sla_keys` (`36` keys) and `da_sla_keys` (`8` keys) yielded **`0` matches (`[]`)**.
 Private exponent extraction from the 2048-bit RSA keys is computationally infeasible.

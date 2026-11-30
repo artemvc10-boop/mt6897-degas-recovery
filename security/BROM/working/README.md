@@ -17,5 +17,11 @@
    DC: 0000 0000
    ```
 6. `0xD8` (`GET_TARGET_CONFIG`) -> `0x000000E7` (`SBC=True`, `SLA=True`, `DAA=True`).
-7. `0xE7` (`GET_SOC_ID`) -> `st=0x0`, 32-byte value (`<SOC_ID>`).
-8. `0xE2` (`SEND_AUTH`) with SPFT V6 `auth_sv5.auth` (`2256` B) -> `st1=0x0`, `chk=0x30da` (`xor16` match), `st2=0x0` (`accepted=True`).
+7. `0xE1` (`GET_ME_ID`) -> `st=0x0`, 16-byte value (`<ME_ID_REDACTED>`).
+8. `0xE7` (`GET_SOC_ID`) -> `st=0x0`, 32-byte value (`<SOC_ID>`).
+9. `0xE2` (`SEND_AUTH`) with SPFT V6 `auth_sv5.auth` (`2256` B) -> `st1=0x0`, `chk=0x30da` (`xor16` match), `st2=0x0` (`accepted=True`). Re-sending `0xE2` later in the same BROM session returns `st1=0x1d0c` (`NO_AUTH_NEEDED`).
+10. `0xE3` (`BROM_SCMD_SLA`, when run before `0xD7`) -> `st1=0x0`, `clen=16` (`<SLA_CHALLENGE_16_BYTES>`).
+11. `0xFB` (`GET_PL_CAP`) -> echoes `0xfb`, `0` extra bytes (non-halting).
+12. `0xDD` (`BROM_DEBUGLOG`) -> echoes `0xdd`, `len=0` (non-halting).
+13. `0xDA` (`brom_register_access`, `mode=0` read at `0x0`) -> `st1=0x0`, zeroed bytes (`00000000` for `len=4`), `st2=0x0` (zero-stub; non-zero addresses return `0x1D1A`).
+14. **All above queries + `0xD0`/`0xD1` (`0x1D08`) leave BROM VCOM synced** (`0xFD` returns `0x1203` cleanly afterward).

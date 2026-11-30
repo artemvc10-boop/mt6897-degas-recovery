@@ -21,11 +21,12 @@
 
 ## 1. Current Summary
 
-All local firmware, cryptographic, and official-tool reverse-engineering stages are complete and verified.
+All local firmware, cryptographic, official-tool reverse-engineering, and live read-only BootROM diagnostic stages are complete and verified.
 1. `FACTORY-DEGAS-0801` ENG `DA_BR.bin` (`2024-04-24`) removes Stage-2 `sla_ex_cmd` checks and is RSA-PSS verified by SPFT V6's `auth_sv5.auth @ 0x6d0`.
-2. On live hardware (`COM8`), BootROM `0xE2` accepts SPFT V6 `auth_sv5.auth` (`chk=0x30da`, `st2=0x0`), leaving **only** hardware BootROM `0xE3` SLA (`0x1D0D` before `0xD7`).
-3. Reverse engineering of `account_auth.exe` (`6.3.706.22`) proves the `您的账号没有刷机权限` (`IDS_36`) denial is enforced server-side on `certifiedUser` inside `/api/v1/mtk/flash/ahaFlash`, with client fallback `"SLA\0"` -> `0x701E` in `flash.dll`.
-4. All public/leaked RSA keys in `mtkclient` (`36` BROM + `8` DA) were checked against `.auth` public moduli (`0` matches).
+2. On live hardware (`COM8`), `watch_degas_usb.py` (`40ms` polling across all button combos) proved `degas` enumerates **exclusively** `VID_0E8D&PID_0003` (`COM8`) — **zero** transient PreLoader (`2000`), DA (`2001`), or Fastboot (`D00D`).
+3. On live hardware (`COM8`), BootROM `0xE2` accepts SPFT V6 `auth_sv5.auth` (`chk=0x30da`, `st2=0x0`, repeat `0xE2` -> `0x1D0C` `NO_AUTH_NEEDED`), `0xE1`/`0xE7`/`0xD8`/`0xDF`/`0xFB`/`0xDD` operate cleanly, `0xD0`/`0xD1` (`0x1D08`) and `0xDA` (`0x0` zero-stub; non-zero addrs `0x1D1A`) are blocked cleanly without halting VCOM, and `0xE3` (run before `0xD7`) returns a valid 16-byte SLA challenge (`st1=0x0`, `clen=16`).
+4. Reverse engineering of `account_auth.exe` (`6.3.706.22`) proves the `您的账号没有刷机权限` (`IDS_36`) denial is enforced server-side on `certifiedUser` inside `/api/v1/mtk/flash/ahaFlash`, with client fallback `"SLA\0"` -> `0x701E` in `flash.dll`.
+5. All public/leaked RSA keys in `mtkclient` (`36` BROM + `8` DA) were checked against `.auth` public moduli (`0` matches).
 
 ---
 
@@ -36,7 +37,7 @@ All local firmware, cryptographic, and official-tool reverse-engineering stages 
 | **0** | ENG vs Stock `degas` ROM & archive audit | **DONE** | See `18-15-30-11-2026-eng-rom-and-spft6-static-audit.md` |
 | **1** | `SP_Flash_Tool_V6` + `account_auth.exe` RE & live `COM8` test | **DONE** | See `08-22-30-11-2026-account-auth-certifieduser-and-live-com8.md` |
 | **2** | Audit `k4lp/mt6897-unlock-attempt` & public CVEs | **DONE** | See `16-22-30-11-2026-mt6897-repo-audit-and-public-cves.md` |
-| **3** | Live `watch_degas_usb.py` transient PID check + `probe_brom_readonly.py` full read sweep | **READY (TOOLS WRITTEN)** | Static `degas` PL diff done (`38-22`); awaiting clean USB replug for live runs |
+| **3** | Live `watch_degas_usb.py` transient PID check + `probe_brom_readonly.py` full read sweep | **DONE** | See `48-22-30-11-2026-live-usb-watch-and-brom-readonly-results.md` (`0003`-only, `0xDA` `0x1D1A`, `0xD0`/`0xD1` `0x1D08`, `0xE3` `clen=16`) |
 | **4** | Authorized DA session / GPT / Partition recovery | **BLOCKED** | Requires `0xE3` SLA signature (ASC/service) or Preloader/BROM entry |
 
 ---
@@ -55,6 +56,8 @@ All local firmware, cryptographic, and official-tool reverse-engineering stages 
 | Bootloader fixed HMAC key (`/v1/unlock/*`) | Wrong API family; rejected by `/api/v1/mtk/flash/ahaFlash` | `k4lp` `MASTERPROGRESS.md §5.2` |
 | Corrupt/incomplete archives (`OS1.0.12.0 EEA .tgz`, `degas_eng_parts`) | `.tgz` fails gzip (`Error -3`); `.part` lacks ZIP EOCD (contents match extracted ENG dir) | `test_xiaomi_auth_and_da_offline.py` |
 | Sending `0xE3` after `0xD7 -> 0x1D0D` without power cycle | BROM stops responding over USB CDC (`echo_fail` / `Write timeout`) | Live `COM8` run + follow-up `0xFD` probe |
+| `0xD0` (`READ16`) / `0xD1` (`READ32`) / `0xDA` (`brom_register_access`) in BROM | `0xD0`/`0xD1` return `0x1D08`; `0xDA` returns `0x0`-stub at `addr=0x0` and `0x1D1A` at all non-zero addrs (ROM/SRAM/WDT), non-halting | `48-22-30-11-2026-live-usb-watch-and-brom-readonly-results.md` |
+| Button combinations (`Vol-`, `Vol+`, `Vol+ + Vol-`, normal plug) for Preloader/Fastboot | `40ms` watch across replugs sees `VID_0E8D&PID_0003` only (`0` `2000`/`2001`/`D00D`) | `48-22-30-11-2026-live-usb-watch-and-brom-readonly-results.md` |
 
 ---
 
@@ -87,3 +90,4 @@ All local firmware, cryptographic, and official-tool reverse-engineering stages 
 - `25-22-30-11-2026-global-reporting-rule-added.md` — Confirmed public visibility and persisted global standing reporting rule.
 - `31-22-30-11-2026-carbonara-heapb8-and-degas-da-check.md` — Verified `Carbonara`/`heapb8`/`fenrir`/`kaeru` stages vs `degas` `ENG`/`STOCK` `DA_BR.bin` (`STOCK` patched against both `Carbonara` and `HeapBait`).
 - `38-22-30-11-2026-degas-preloader-diff-and-usb-probe-tools.md` — Root `.img` vs `OS305` diff, AArch64 `ENG`/`OS305` preloader disassembly, `3.0.1512.0` driver audit, and `watch_degas_usb.py` / `probe_brom_readonly.py`.
+- `48-22-30-11-2026-live-usb-watch-and-brom-readonly-results.md` — Live 60s button-combo `watch_degas_usb.py` (`0003`-only), `0xE1`/`0xFB`/`0xDD`, `0xD0`/`0xD1` (`0x1D08`), `0xDA` (`0x0` zero-stub / `0x1D1A`), repeat `0xE2` (`0x1D0C`), and pre-`0xD7` `0xE3` (`clen=16`) results.

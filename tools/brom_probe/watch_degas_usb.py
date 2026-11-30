@@ -22,6 +22,10 @@ LABELS = {
     "PID_2000": "MediaTek PreLoader VCOM",
     "PID_2001": "MediaTek DA VCOM",
     "PID_D00D": "Android Fastboot",
+    ":0003": "MediaTek BootROM (BROM)",
+    ":2000": "MediaTek PreLoader VCOM",
+    ":2001": "MediaTek DA VCOM",
+    ":D00D": "Android Fastboot",
 }
 
 DIGCF_PRESENT = 0x02
@@ -145,7 +149,7 @@ def main() -> int:
     for inst, name in sorted(prev_usb.items()):
         print(f"[{_ts()}] INITIAL  USB  [{_classify(inst)}] {name} | {inst}")
     for key, (desc, hwid) in sorted(prev_com.items()):
-        print(f"[{_ts()}] INITIAL  {key} | {desc} | {hwid}")
+        print(f"[{_ts()}] INITIAL  {key} [{_classify(hwid)}] {desc} | {hwid}")
 
     deadline = time.time() + max(1, args.seconds)
     interval_s = max(0.01, args.interval_ms / 1000.0)

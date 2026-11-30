@@ -151,8 +151,8 @@ class BromReadProbe:
         ch = self.read(clen)
         return {"st1": hex(st1), "clen": clen, "challenge": ch}
 
-    def probe_read32(self, addr: int = 0x0, count: int = 1) -> dict:
-        if not self.echo(0xD1):
+    def _probe_read(self, cmd: int, width_bytes: int, addr: int = 0x0, count: int = 1) -> dict:
+        if not self.echo(cmd):
             return {"error": "echo_fail"}
         if not self.write_u32(addr):
             return {"error": "addr_fail"}
@@ -161,9 +161,55 @@ class BromReadProbe:
         st1 = self.read_u16()
         if st1 is None or st1 > 0xFFF:
             return {"st1": hex(st1) if st1 is not None else None, "blocked": True}
-        vals = [self.read_u32() for _ in range(count)]
+        reader = self.read_u32 if width_bytes == 4 else self.read_u16
+        vals = [reader() for _ in range(count)]
         st2 = self.read_u16()
         return {"st1": hex(st1), "vals": [hex(v) if v is not None else None for v in vals], "st2": hex(st2) if st2 is not None else None}
+
+    def probe_read32(self, addr: int = 0x0, count: int = 1) -> dict:
+        return self._probe_read(0xD1, 4, addr, count)
+
+    def probe_read16(self, addr: int = 0x0, count: int = 1) -> dict:
+        return self._probe_read(0xD0, 2, addr, count)
+
+    def probe_reg_read(self, addr: int = 0x0, length: int = 4) -> dict:
+        """Read-only 0xDA (brom_register_access mode=0) status check; strictly drains st1 + data + st2."""
+        for label, val in (("mode", 0), ("addr", addr), ("len", length)):
+            if label == "mode" and not self.echo(0xDA):
+                return {"error": "echo_fail"}
+            if not self.write_u32(val):
+                return {"error": f"{label}_fail"}
+        st1 = self.read_u16()
+        if st1 is None or st1 != 0:
+            return {"addr": hex(addr), "st1": hex(st1) if st1 is not None else None, "blocked": True}
+        data = self.read(length)
+        st2 = self.read_u16()
+        return {
+            "addr": hex(addr),
+            "st1": hex(st1),
+            "data_hex": data.hex(),
+            "st2": hex(st2) if st2 is not None else None,
+        }
+
+    def probe_pl_cap(self) -> dict:
+        old_t = self.ser.timeout
+        self.ser.timeout = 0.25
+        try:
+            if not self.echo(0xFB):
+                return {"error": "echo_fail"}
+            raw = self.ser.read(8)
+            return {"echo": True, "extra_len": len(raw), "extra_hex": raw.hex() if raw else None}
+        finally:
+            self.ser.timeout = old_t
+
+    def probe_debuglog_dd(self) -> dict:
+        if not self.echo(0xDD):
+            return {"error": "echo_fail"}
+        ln = self.read_u32()
+        if ln is None or ln > 4096:
+            return {"len": ln}
+        data = self.read(ln) if ln else b""
+        return {"len": ln, "text": data.decode("ascii", "replace") if data else ""}
 
 
 def main() -> int:
@@ -172,7 +218,8 @@ def main() -> int:
     ap.add_argument("--wait", type=int, default=45, help="Wait seconds for 0E8D:0003 / COM port")
     ap.add_argument("--auth", type=Path, default=None, help="Optional .auth file to test 0xE2 (e.g. auth_sv5.auth)")
     ap.add_argument("--probe-sla", action="store_true", help="Read 0xE3 SLA challenge length/presence (non-halting)")
-    ap.add_argument("--probe-read32", action="store_true", help="Send 0xD1 READ32 at 0x0 as VERY LAST command (may halt VCOM on 0x1D0D)")
+    ap.add_argument("--probe-ext", action="store_true", help="Probe 0xFB, 0xDD, 0xD0(0), and framed read-only 0xDA(mode=0)")
+    ap.add_argument("--probe-read32", action="store_true", help="Send 0xD1 READ32 at 0x0 (returns 0x1D08, non-halting on 0x1203)")
     ap.add_argument("--raw-local", action="store_true", help="Print full local ME_ID/SOC_ID/challenge hex (DO NOT COMMIT OUTPUT)")
     args = ap.parse_args()
 
@@ -241,6 +288,16 @@ def main() -> int:
         if args.auth is not None:
             report["send_auth_0xE2"] = probe.send_auth(args.auth.read_bytes())
 
+        if args.probe_ext:
+            report["pl_cap_0xFB"] = probe.probe_pl_cap()
+            report["debuglog_0xDD"] = probe.probe_debuglog_dd()
+            report["read16_0xD0"] = probe.probe_read16(0x0, 1)
+            report["reg_read_0xDA_zero"] = probe.probe_reg_read(0x0, 4)
+            report["reg_read_0xDA_wdt"] = probe.probe_reg_read(0x1C007000, 4)
+
+        if args.probe_read32:
+            report["read32_0xD1"] = probe.probe_read32(0x0, 1)
+
         if args.probe_sla:
             sla = probe.read_sla_challenge()
             ch = sla.pop("challenge", None)
@@ -248,11 +305,13 @@ def main() -> int:
                 sla["challenge"] = ch.hex() if args.raw_local else f"<SLA_CHALLENGE_{len(ch)}_BYTES>"
             report["sla_0xE3"] = sla
 
-        if args.probe_read32:
-            if args.probe_sla:
-                report["read32_0xD1"] = "skipped_because_0xE3_open"
+        if not args.probe_sla:
+            if probe.echo(0xFD):
+                hw = probe.read_u16()
+                st = probe.read_u16()
+                report["post_probe_0xFD"] = {"hw_code": hex(hw) if hw is not None else None, "st": hex(st) if st is not None else None}
             else:
-                report["read32_0xD1"] = probe.probe_read32(0x0, 1)
+                report["post_probe_0xFD"] = {"echo": False}
     finally:
         probe.close()
 

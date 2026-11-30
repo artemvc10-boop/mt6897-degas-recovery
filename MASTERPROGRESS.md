@@ -71,3 +71,13 @@ All local firmware, cryptographic, and official-tool reverse-engineering stages 
    python tools\brom_probe\test_com8_eng_da.py --wait 60 --auth auth_sv5 --probe-sla
    ```
 5. Record every completed action or test in a new `mm-hh-DD-MM-YYYY-<topic>.md` file and update `MASTERPROGRESS.md`.
+
+---
+
+## 5. Chronological Log Index
+
+- `18-15-30-11-2026-eng-rom-and-spft6-static-audit.md` — ENG ROM vs Stock HyperOS 3 diff, RSA-PSS checks, `SP_Flash_Tool_V6` `flash.dll` trace.
+- `08-22-30-11-2026-account-auth-certifieduser-and-live-com8.md` — `account_auth.exe` `certifiedUser` disassembly & sanitized live `COM8` BROM output (`0xE2` OK, `0xD7 -> 0x1D0D`).
+- `16-22-30-11-2026-mt6897-repo-audit-and-public-cves.md` — Audit of `k4lp/mt6897-unlock-attempt`, `mtkclient` `0/44` key matches, `CVE-2026-20435` & `CVE-2026-20553`.
+- `21-22-30-11-2026-public-repo-initialized.md` — Initial public repo publish (`a56a719`).
+- `25-22-30-11-2026-global-reporting-rule-added.md` — Confirmed public visibility and persisted global standing reporting rule.

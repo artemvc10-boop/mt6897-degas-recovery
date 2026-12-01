@@ -24,3 +24,7 @@ Running `probe_brom_readonly.py --probe-sla` **before** any `0xD7` command retur
 ## 3. Public `mtkclient` RSA Key Check (`Executed`)
 Comparing SHA-256 of all public RSA moduli (`0x2b8`, `0x4c4`, `0x6d0`) in `spft6_auth_sv5.auth`, `cf_auth_sv5.auth`, and `cf_new_auth_sv5.auth` against `mtkclient`'s `brom_sla_keys` (`36` keys) and `da_sla_keys` (`8` keys) yielded **`0` matches (`[]`)**.
 Private exponent extraction from the 2048-bit RSA keys is computationally infeasible.
+
+## 4. Phoenix Service Tool v10.6.0 Server Routing (`Observed`)
+- Selecting `Xiaomi 14T (degas)` triggers `Xiaomi MTK V6 New Sec` (`10` credits, `OFFLINE` -> `Checking server... FAIL ( Server Offline )`).
+- Online `Xiaomi MTK V6 Old Sec` (`4` credits) cannot clear `0x1203` on-chip BROM `0xE3` before DA upload even if `FACTORY-DEGAS-0801` ENG `DA_BR.bin` (no Stage-2 `sla_ex_cmd`) is loaded.

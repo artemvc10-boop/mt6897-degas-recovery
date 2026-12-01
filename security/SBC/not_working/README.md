@@ -7,3 +7,8 @@
 - `CVE-2026-20553` (MediaTek November 2026 Bulletin, CWE-787 Out-of-bounds Write in **DA**, `ALPS11468968` / `MSV-10166`) is also post-`DA` and unreachable while BROM blocks `0xD7` at `0x1D0D`.
 - Dormant `KamakiriPl` in `mtkclient` (`xflash_lib.py` lines 69-70) is commented out and untested/unsupported on `MT6897`.
 
+## Why Hardware `SBC` Cannot Be Software-Disabled (`Observed` + `Reasoned`)
+- `0xD8 = 0xE7` reflects factory-blown OTP hardware `[EFUSE]` bits (`sbc_en`, `sla_en`, `daa_en`, `0x20` root cert, `0x40` memread lock, `0x80` memwrite lock — confirmed in `MT6897` Preloader `FUN_02085b38`).
+- Blown OTP eFuse bits (`1`) are physically irreversible from software/USB/`efuse.img`.
+- Disabling downstream `Preloader -> LK` verification does not help while `degas` fails at mask BootROM (`F0: 102B 0000`, `0E8D:0003`-only, `0` `PID_2000`) and BootROM blocks `0xD7` at `0x1D0D`.
+

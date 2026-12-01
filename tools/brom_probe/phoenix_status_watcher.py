@@ -175,27 +175,34 @@ def parse_desktop_text_for_targets(text: str, targets: list[str]) -> dict[str, A
     joined = "\n".join(lines)
 
     for target in targets:
-        # Look for target name within a local 140-char window for ONLINE/OFFLINE/FAIL/Checking
+        # Prefer status token on the same OCR line before scanning a tight 60-char continuation
         rx = _build_target_regex(target)
         for m in rx.finditer(joined):
-            window = joined[m.start() : min(len(joined), m.end() + 140)]
-            w_up = window.upper()
-            if re.search(r"ONL[I1L]NE|ONUNE", w_up) and not re.search(r"OFFL[I1L]NE|OFFUNE", w_up):
-                found_targets[target] = "ONLINE"
-            elif re.search(r"OFFL[I1L]NE|OFFUNE|SERVER\s*OFFL[I1L]NE", w_up):
-                found_targets[target] = "OFFLINE"
-            elif "MAINTENANCE" in w_up:
-                found_targets[target] = "MAINTENANCE"
+            nl = joined.find("\n", m.start())
+            same_line = joined[m.start() : (len(joined) if nl == -1 else nl)]
+            tight_win = joined[m.start() : min(len(joined), m.end() + 70)]
+            for scope in (same_line.upper(), tight_win.upper()):
+                if re.search(r"ONL[I1L]NE|ONUNE", scope) and not re.search(r"OFFL[I1L]NE|OFFUNE", scope):
+                    found_targets[target] = "ONLINE"
+                    break
+                if re.search(r"OFFL[I1L]NE|OFFUNE|SERVER\s*OFFL[I1L]NE", scope):
+                    found_targets[target] = "OFFLINE"
+                    break
+                if "MAINTENANCE" in scope:
+                    found_targets[target] = "MAINTENANCE"
+                    break
             else:
                 found_targets.setdefault(target, "SEEN_UNKNOWN")
 
     server_fail = bool(re.search(r"FAIL\s*[\(\[C]?\s*Server\s*Offl[i1l]ne", joined, re.I))
     server_ok = bool(re.search(r"Checking\s+server\.{0,3}\s*(OK|ONL[I1L]NE|Connected)", joined, re.I))
     degas_seen = bool(re.search(r"\b(degas|Xiaomi\s+14T)\b", joined, re.I))
+    loading_user_cnt = len(re.findall(r"Loading\s+User\s+Infor[a-z0-9]{1,4}tion[\s.]*(?:OK|0K)", joined, re.I))
+    loading_server_cnt = len(re.findall(r"Loading\s+Server\s+Infor[a-z0-9]{1,4}tion[\s.]*(?:OK|0K)", joined, re.I))
 
     safe_excerpt: list[str] = []
     for ln in lines:
-        if any(k in ln.lower() for k in ("new sec", "neu sec", "old sec", "offline", "online", "checking server", "degas", "14t", "mtk v6", "mtk v5", "credit")):
+        if any(k in ln.lower() for k in ("new sec", "neu sec", "old sec", "offline", "online", "checking server", "loading user information", "loading server information", "degas", "14t", "mtk v6", "mtk v5", "credit")):
             masked = re.sub(r"(?i)(user(?:name)?|account|login)\s*[:=]\s*\S+", r"\1: <REDACTED>", ln)
             safe_excerpt.append(masked)
 
@@ -203,6 +210,10 @@ def parse_desktop_text_for_targets(text: str, targets: list[str]) -> dict[str, A
         "targets": found_targets,
         "server_fail_banner": server_fail,
         "server_ok_banner": server_ok,
+        "loading_user_ok": loading_user_cnt > 0,
+        "loading_user_ok_count": loading_user_cnt,
+        "loading_server_ok": loading_server_cnt > 0,
+        "loading_server_ok_count": loading_server_cnt,
         "degas_visible": degas_seen,
         "excerpt": safe_excerpt[:15],
         "line_count": len(lines),
@@ -288,29 +299,31 @@ def _enhance_dark_ui_png_for_ocr(png_bytes: bytes, crop_left_ratio: float | None
 
 
 def extract_text_from_window_png(png_bytes: bytes, targets: list[str] | None = None) -> tuple[str, bool]:
-    """Run WinRT OCR on captured PNG plus a 3x inverted high-contrast pass for Phoenix log panes."""
+    """Run WinRT OCR on captured PNG plus a 3x inverted left-pane pass for Phoenix logs."""
     if _is_blank_png(png_bytes):
         return "", True
-    raw_txt = winrt_ocr_image_bytes(png_bytes)
-    need_boost = True
-    if targets:
-        parsed_raw = parse_desktop_text_for_targets(raw_txt, targets)
-        if len(parsed_raw["targets"]) >= min(2, len(targets)):
-            need_boost = False
-    if not need_boost:
-        return raw_txt, False
-
     img = Image.open(io.BytesIO(png_bytes))
     crop_ratio = 0.46 if (img.width >= 700 and img.height >= 450) else None
+    raw_txt = winrt_ocr_image_bytes(png_bytes)
+
+    if crop_ratio is None and targets:
+        parsed_raw = parse_desktop_text_for_targets(raw_txt, targets)
+        if len(parsed_raw["targets"]) >= min(2, len(targets)) and parsed_raw["loading_user_ok"]:
+            return raw_txt, False
+
     enh_txt = winrt_ocr_image_bytes(_enhance_dark_ui_png_for_ocr(png_bytes, crop_left_ratio=crop_ratio))
-    merged: list[str] = []
-    seen: set[str] = set()
-    for block in (enh_txt, raw_txt):
-        for ln in block.splitlines():
-            clean = ln.strip()
-            if clean and clean not in seen:
-                seen.add(clean)
-                merged.append(clean)
+    if crop_ratio is not None:
+        # Left pane OCR is primary for counts/statuses; keep only model/device hints from full raw OCR
+        merged = [ln.strip() for ln in enh_txt.splitlines() if ln.strip()]
+        degas_m = re.search(r"\b(?:degas|Xiaomi\s+14T)\b", raw_txt, re.I)
+        if degas_m and not re.search(r"\b(?:degas|Xiaomi\s+14T)\b", enh_txt, re.I):
+            merged.append(f"Model: {degas_m.group(0)}")
+        return "\n".join(merged), False
+
+    # Small synthetic/cropped PNGs: prefer enhanced OCR if it found targets, avoiding line duplicates
+    merged = [ln.strip() for ln in enh_txt.splitlines() if ln.strip()]
+    if not merged:
+        return raw_txt, False
     return "\n".join(merged), False
 
 
@@ -505,8 +518,39 @@ def capture_window_png(
     return buf.getvalue()
 
 
-def send_safe_click(hwnd: int, rel_x: int, rel_y: int) -> None:
-    """Post a left mouse click in client coordinates ONLY if parent HWND matches Phoenix Service Tool."""
+def _console_pane_diff_pct(png_a: bytes, png_b: bytes) -> float:
+    """Fast PIL histogram diff (%) on Phoenix left console pane [0..43% W, 18%..90% H]."""
+    if not HAS_WIN32:
+        return 0.0
+    from PIL import ImageChops
+    ia = Image.open(io.BytesIO(png_a)).convert("RGB")
+    ib = Image.open(io.BytesIO(png_b)).convert("RGB")
+    if ia.size != ib.size:
+        return 100.0
+    w, h = ia.size
+    box = (0, int(h * 0.18), max(1, int(w * 0.43)), max(2, int(h * 0.90)))
+    ca = ia.crop(box).convert("L")
+    cb = ib.crop(box).convert("L")
+    diff = ImageChops.difference(ca, cb)
+    hist = diff.histogram()
+    total = max(1, ca.width * ca.height)
+    unchanged = sum(hist[:18])
+    return round((total - unchanged) * 100.0 / total, 2)
+
+
+def classify_reload_state(pre_user_cnt: int, post_user_cnt: int, console_diff_pct: float) -> str:
+    """Classify whether post-click console output shows a fresh Loading User Information...OK reload."""
+    if post_user_cnt > pre_user_cnt:
+        return "appended"
+    if post_user_cnt >= 1 and console_diff_pct >= 0.35:
+        return "reprinted"
+    if post_user_cnt >= 1:
+        return "unchanged"
+    return "not_seen"
+
+
+def send_safe_click(hwnd: int, rel_x: int, rel_y: int) -> dict[str, Any]:
+    """Post hover + left click in client coordinates ONLY if parent HWND matches Phoenix Service Tool."""
     if not HAS_WIN32:
         raise RuntimeError("pywin32 required")
     if not (0 <= rel_x < 4096 and 0 <= rel_y < 4096):
@@ -529,12 +573,26 @@ def send_safe_click(hwnd: int, rel_x: int, rel_y: int) -> None:
         target_hwnd = int(child)
         pt = mapped
 
+    WM_MOUSEMOVE = 0x0200
     WM_LBUTTONDOWN = 0x0201
     WM_LBUTTONUP = 0x0202
     lparam = ((pt.y & 0xFFFF) << 16) | (pt.x & 0xFFFF)
+    user32.PostMessageW(target_hwnd, WM_MOUSEMOVE, 0, lparam)
+    time.sleep(0.03)
     user32.PostMessageW(target_hwnd, WM_LBUTTONDOWN, 1, lparam)
     time.sleep(0.05)
     user32.PostMessageW(target_hwnd, WM_LBUTTONUP, 0, lparam)
+
+    try:
+        cls_name = win32gui.GetClassName(target_hwnd)
+    except Exception:
+        cls_name = ""
+    return {
+        "clicked_xy": [rel_x, rel_y],
+        "target_hwnd": hex(int(target_hwnd)),
+        "target_class": cls_name,
+        "client_xy": [int(pt.x), int(pt.y)],
+    }
 
 
 @dataclass
@@ -791,9 +849,32 @@ class PhoenixWatcher:
                 "line_count": 0,
             }, None
 
+        pre_png: bytes | None = None
+        mid_png: bytes | None = None
+        pre_user_cnt = 0
+        click_meta: dict[str, Any] | None = None
+        click_ts: str | None = None
+
         if self.cfg.safe_refresh_click_xy and len(self.cfg.safe_refresh_click_xy) == 2:
-            send_safe_click(hwnd, int(self.cfg.safe_refresh_click_xy[0]), int(self.cfg.safe_refresh_click_xy[1]))
-            time.sleep(1.5)
+            cx, cy = int(self.cfg.safe_refresh_click_xy[0]), int(self.cfg.safe_refresh_click_xy[1])
+            try:
+                pre_png = capture_window_png(hwnd, redact_top_banner=False)
+                pre_uia = read_uia_text_for_pid(pid)
+                pre_ocr, pre_blank = extract_text_from_window_png(pre_png, self.cfg.watch_targets)
+                if not pre_blank:
+                    pre_parsed = parse_desktop_text_for_targets("\n".join(x for x in (pre_uia, pre_ocr) if x), self.cfg.watch_targets)
+                    pre_user_cnt = int(pre_parsed.get("loading_user_ok_count", 0))
+            except Exception as exc:
+                self.log.warning("Pre-click capture skipped for PID %s: %s", pid, exc)
+
+            click_meta = send_safe_click(hwnd, cx, cy)
+            click_ts = dt.datetime.now().strftime("%H:%M:%S")
+            time.sleep(0.65)
+            try:
+                mid_png = capture_window_png(hwnd, redact_top_banner=False)
+            except Exception:
+                mid_png = None
+            time.sleep(1.85)
 
         uia_txt = read_uia_text_for_pid(pid)
         png_bytes: bytes | None = None
@@ -819,6 +900,31 @@ class PhoenixWatcher:
         parsed["blank_capture"] = blank_capture
         if capture_error:
             parsed["capture_error"] = capture_error
+
+        if click_meta and png_bytes and not blank_capture:
+            diffs = []
+            if pre_png:
+                diffs.append(_console_pane_diff_pct(pre_png, png_bytes))
+                if mid_png:
+                    diffs.append(_console_pane_diff_pct(pre_png, mid_png))
+            if mid_png:
+                diffs.append(_console_pane_diff_pct(mid_png, png_bytes))
+            max_diff = max(diffs) if diffs else 0.0
+            post_user_cnt = int(parsed.get("loading_user_ok_count", 0))
+            reloaded_state = classify_reload_state(pre_user_cnt, post_user_cnt, max_diff)
+            parsed["click_verify"] = {
+                "xy": click_meta["clicked_xy"],
+                "ts": click_ts or dt.datetime.now().strftime("%H:%M:%S"),
+                "target_hwnd": click_meta["target_hwnd"],
+                "target_class": click_meta.get("target_class", ""),
+                "loading_user_ok": bool(parsed.get("loading_user_ok")),
+                "loading_server_ok": bool(parsed.get("loading_server_ok")),
+                "prev_user_ok_count": pre_user_cnt,
+                "user_ok_count": post_user_cnt,
+                "console_diff_pct": max_diff,
+                "reloaded_state": reloaded_state,
+            }
+
         return parsed, png_bytes
 
     def compute_changes(self, prev_web: dict, new_web: dict, prev_desk: dict, new_desk: dict) -> tuple[list[str], bool]:
@@ -953,7 +1059,32 @@ class PhoenixWatcher:
 
         if self.cfg.safe_refresh_click_xy and len(self.cfg.safe_refresh_click_xy) == 2:
             cx, cy = int(self.cfg.safe_refresh_click_xy[0]), int(self.cfg.safe_refresh_click_xy[1])
-            lines.append(f"\n🖱 Авто-клик обновления: <code>{cx}, {cy}</code> (/setclick off)")
+            cv = self.last_desktop.get("click_verify")
+            if isinstance(cv, dict):
+                ts = _html_esc(str(cv.get("ts", "")))
+                diff_pct = cv.get("console_diff_pct", 0.0)
+                pre_c = cv.get("prev_user_ok_count", 0)
+                post_c = cv.get("user_ok_count", 0)
+                rst = cv.get("reloaded_state", "")
+                cls_tag = f", <code>{_html_esc(cv['target_class'])}</code>" if cv.get("target_class") else ""
+                lines.append(f"\n🖱 Авто-клик <code>{cx}, {cy}</code> (<code>{ts}</code>{cls_tag}): ✅ отправлен")
+                srv_badge = " + <code>Loading Server Information...OK</code>" if cv.get("loading_server_ok") else ""
+                if rst in ("appended", "reprinted"):
+                    lines.append(
+                        f"  ✅ <b>Консоль обновилась заново:</b> <code>Loading User Information...OK</code>{srv_badge} "
+                        f"(Δ <code>{diff_pct}%</code>, повторов: <code>{pre_c}→{post_c}</code>)"
+                    )
+                elif rst == "unchanged":
+                    lines.append(
+                        f"  ⚠️ <code>Loading User Information...OK</code> видна, но консоль не обновилась "
+                        f"(Δ <code>{diff_pct}%</code>) — возможно, кнопка игнорирует фоновый клик"
+                    )
+                else:
+                    lines.append(
+                        f"  ❌ <code>Loading User Information...OK</code> не обнаружена после клика (Δ <code>{diff_pct}%</code>)"
+                    )
+            else:
+                lines.append(f"\n🖱 Авто-клик обновления: <code>{cx}, {cy}</code> (/setclick off)")
 
         return "\n".join(lines)
 
@@ -1041,6 +1172,8 @@ class PhoenixWatcher:
                 self.cfg.safe_refresh_click_xy = [x, y]
                 if self.cfg_path:
                     self.cfg.save(self.cfg_path)
+                if self.tg is not None and self.cfg.mode in ("both", "desktop"):
+                    self.run_once()
                 return (
                     f"🖱 Назначен авто-клик обновления: <code>{x}, {y}</code>\n"
                     "⚠️ <b>Безопасность:</b> проверяй по <code>/grid</code>, что точка (X, Y) указывает ТОЛЬКО на кнопку Refresh/Status, и никогда на FLASH при подключённом телефоне.\n\n"
@@ -1259,7 +1392,9 @@ def run_self_test() -> int:
 
     # 2. Test Desktop UIA+OCR parser + credential masking
     sample_ui = (
+        "Loading User Information.. .OK\n"
         "Username: SecretUser123 Credit: 10\n"
+        "Loading Server Information... 0K\n"
         "Model: Xiaomi 14T (degas)\n"
         "Service: Xiaomi MTK V6 New Sec  OFFLINE\n"
         "Checking server... FAIL ( Server Offline )\n"
@@ -1267,8 +1402,14 @@ def run_self_test() -> int:
     d1 = parse_desktop_text_for_targets(sample_ui, ["Xiaomi MTK V6 New Sec", "Xiaomi MTK V6 Old Sec"])
     assert d1["targets"]["Xiaomi MTK V6 New Sec"] == "OFFLINE"
     assert d1["server_fail_banner"] is True
+    assert d1["loading_user_ok"] is True and d1["loading_user_ok_count"] == 1
+    assert d1["loading_server_ok"] is True and d1["loading_server_ok_count"] == 1
     assert d1["degas_visible"] is True
     assert all("SecretUser123" not in line for line in d1["excerpt"])
+    assert classify_reload_state(1, 2, 0.0) == "appended"
+    assert classify_reload_state(1, 1, 2.4) == "reprinted"
+    assert classify_reload_state(1, 1, 0.0) == "unchanged"
+    assert classify_reload_state(1, 0, 5.0) == "not_seen"
 
     d2 = parse_desktop_text_for_targets("Xiaomi MTK V6 New Sec  ONLINE\nChecking server... OK\n", ["Xiaomi MTK V6 New Sec"])
 
@@ -1291,6 +1432,26 @@ def run_self_test() -> int:
         assert cfg.mode == "desktop"
         w.last_desktop = {"window_found": True, "pid": 999, "uipi_blocked": True, "targets": {}, "excerpt": []}
         assert "UIPI" in w.format_status_message()
+        w.cfg.safe_refresh_click_xy = [985, 36]
+        w.last_desktop = {
+            "window_found": True,
+            "pid": 999,
+            "targets": {"Xiaomi MTK V6 New Sec": "OFFLINE"},
+            "click_verify": {
+                "xy": [985, 36],
+                "ts": "19:25:00",
+                "target_hwnd": "0x1234",
+                "target_class": "Qt5QWindow",
+                "loading_user_ok": True,
+                "loading_server_ok": True,
+                "prev_user_ok_count": 1,
+                "user_ok_count": 1,
+                "console_diff_pct": 11.4,
+                "reloaded_state": "reprinted",
+            },
+        }
+        click_msg = w.format_status_message()
+        assert "Консоль обновилась заново" in click_msg and "Loading User Information...OK" in click_msg
         w.last_web = {"cloudflare_blocked": True}
         w.cfg.mode = "both"
         assert "Cloudflare" in w.format_status_message()
@@ -1301,6 +1462,7 @@ def run_self_test() -> int:
     ocr_tested = False
     dark_ocr_tested = False
     grid_tested = False
+    console_diff_tested = False
     if HAS_WIN32:
         from PIL import ImageDraw, ImageFont
         blank = Image.new("RGB", (64, 64), color=(0, 0, 0))
@@ -1332,6 +1494,17 @@ def run_self_test() -> int:
         assert not dark_blank and "offline" in dark_txt.lower(), dark_txt
         dark_ocr_tested = True
 
+        # Console diff helper test across pre/post left-pane draws
+        pan_a = Image.new("RGB", (1000, 600), color=(12, 12, 14))
+        pan_b = pan_a.copy()
+        ImageDraw.Draw(pan_b).text((20, 140), "Loading User Information...OK", fill=(120, 255, 140), font=font)
+        ba, bb = io.BytesIO(), io.BytesIO()
+        pan_a.save(ba, format="PNG")
+        pan_b.save(bb, format="PNG")
+        assert _console_pane_diff_pct(ba.getvalue(), ba.getvalue()) == 0.0
+        assert _console_pane_diff_pct(ba.getvalue(), bb.getvalue()) >= 0.35
+        console_diff_tested = True
+
         grid_img = _draw_coordinate_grid(img, origin_x=8, origin_y=32, safe_top_offset=64)
         assert grid_img.size == img.size and grid_img.tobytes() != img.tobytes()
         grid_tested = True
@@ -1345,6 +1518,7 @@ def run_self_test() -> int:
         "critical_alert": crit,
         "winrt_ocr_e2e_ok": ocr_tested,
         "dark_ui_2x_ocr_ok": dark_ocr_tested,
+        "console_diff_ok": console_diff_tested,
         "grid_overlay_ok": grid_tested,
         "token_elevation_api_ok": isinstance(elev_self, bool),
     }, ensure_ascii=False))

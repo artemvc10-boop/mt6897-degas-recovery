@@ -111,6 +111,45 @@ def snapshot_pnp_setupapi() -> dict[str, str]:
     return found
 
 
+def inspect_usb_instance_details(inst: str) -> dict[str, str]:
+    """Read driver, port, location, UpperFilters, and parent Hub for a USB PnP instance."""
+    info: dict[str, str] = {}
+    base_key = rf"SYSTEM\CurrentControlSet\Enum\{inst}"
+    try:
+        with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, base_key) as k:
+            for val in ("FriendlyName", "LocationInformation", "Mfg", "Service", "UpperFilters"):
+                try:
+                    raw, _ = winreg.QueryValueEx(k, val)
+                    info[val] = ",".join(raw) if isinstance(raw, list) else str(raw)
+                except OSError:
+                    pass
+    except OSError:
+        pass
+    try:
+        with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, base_key + r"\Device Parameters") as dk:
+            raw, _ = winreg.QueryValueEx(dk, "PortName")
+            info["PortName"] = str(raw)
+    except OSError:
+        pass
+    try:
+        cfg = ctypes.windll.cfgmgr32
+        devinst = ctypes.c_uint32(0)
+        parent = ctypes.c_uint32(0)
+        if cfg.CM_Locate_DevNodeW(ctypes.byref(devinst), inst, 0) == 0:
+            if cfg.CM_Get_Parent(ctypes.byref(parent), devinst, 0) == 0:
+                pbuf = ctypes.create_unicode_buffer(512)
+                if cfg.CM_Get_Device_IDW(parent, pbuf, 512, 0) == 0:
+                    info["ParentHub"] = pbuf.value
+                    gparent = ctypes.c_uint32(0)
+                    if cfg.CM_Get_Parent(ctypes.byref(gparent), parent, 0) == 0:
+                        gbuf = ctypes.create_unicode_buffer(512)
+                        if cfg.CM_Get_Device_IDW(gparent, gbuf, 512, 0) == 0:
+                            info["ParentController"] = gbuf.value
+    except Exception:
+        pass
+    return info
+
+
 def list_historical_mtk_ports() -> list[str]:
     entries = []
     try:
@@ -133,6 +172,7 @@ def main() -> int:
     ap = argparse.ArgumentParser(description="High-frequency USB arrival watcher for MT6897 degas")
     ap.add_argument("--seconds", type=int, default=45, help="Watch duration in seconds (default: 45)")
     ap.add_argument("--interval-ms", type=int, default=40, help="Polling interval in ms (default: 40)")
+    ap.add_argument("--settle-after-arrive", type=int, default=0, help="Stop N seconds after first new arrival (0 = disabled)")
     ap.add_argument("--history", action="store_true", help="Print historical VID_0E8D / VID_18D1 registry keys and exit")
     args = ap.parse_args()
 
@@ -153,19 +193,30 @@ def main() -> int:
 
     deadline = time.time() + max(1, args.seconds)
     interval_s = max(0.01, args.interval_ms / 1000.0)
+    settle_deadline: float | None = None
     try:
         while time.time() < deadline:
+            if settle_deadline is not None and time.time() >= settle_deadline:
+                print(f"[{_ts()}] Settle window elapsed after arrival; stopping cleanly.")
+                break
             cur_usb = snapshot_pnp_setupapi()
             cur_com = snapshot_comports()
 
             for inst in sorted(set(cur_usb) - set(prev_usb)):
                 print(f"[{_ts()}] ARRIVE   USB  [{_classify(inst)}] {cur_usb[inst]} | {inst}")
+                det = inspect_usb_instance_details(inst)
+                if det:
+                    print(f"[{_ts()}] DETAILS  {det}")
+                if args.settle_after_arrive > 0 and settle_deadline is None:
+                    settle_deadline = time.time() + args.settle_after_arrive
             for inst in sorted(set(prev_usb) - set(cur_usb)):
                 print(f"[{_ts()}] REMOVE   USB  [{_classify(inst)}] {prev_usb[inst]} | {inst}")
 
             for k in sorted(set(cur_com) - set(prev_com)):
                 desc, hwid = cur_com[k]
                 print(f"[{_ts()}] ARRIVE   {k} [{_classify(hwid)}] {desc} | {hwid}")
+                if args.settle_after_arrive > 0 and settle_deadline is None:
+                    settle_deadline = time.time() + args.settle_after_arrive
             for k in sorted(set(prev_com) - set(cur_com)):
                 desc, hwid = prev_com[k]
                 print(f"[{_ts()}] REMOVE   {k} [{_classify(hwid)}] {desc} | {hwid}")

@@ -8,6 +8,7 @@ Read-only unless --stage DIR is explicitly supplied.
 from __future__ import annotations
 
 import argparse
+import ctypes
 import hashlib
 import json
 import os
@@ -94,6 +95,19 @@ def verify_assets() -> dict:
     return {"all_ok": all_ok, "assets": results}
 
 
+def _enum_usbpcap_devices() -> list[str]:
+    try:
+        buf = ctypes.create_unicode_buffer(65536)
+        n = ctypes.windll.kernel32.QueryDosDeviceW(None, buf, len(buf))
+        if n > 0:
+            items = [s for s in buf[:n].split("\x00") if s.lower().startswith("usbpcap")]
+            if items:
+                return sorted(items, key=lambda s: int("".join(c for c in s if c.isdigit()) or 0))
+    except Exception:
+        pass
+    return []
+
+
 def discover_usbpcap() -> dict:
     usbpcap_cmd = Path(r"C:\Program Files\USBPcap\USBPcapCMD.exe")
     hubs = []
@@ -108,14 +122,17 @@ def discover_usbpcap() -> dict:
                     break
     except OSError:
         pass
+    dos_devs = _enum_usbpcap_devices()
+    cap_count = max(len(dos_devs), len(hubs), 1)
     return {
         "usbpcap_cmd_exists": usbpcap_cmd.exists(),
         "usbpcap_cmd_path": str(usbpcap_cmd),
+        "dos_devices": dos_devs,
         "root_hub30_count": len(hubs),
         "root_hub30_instances": hubs,
         "recommended_admin_commands": [
-            rf'"{usbpcap_cmd}" -d \\.\USBPcap{i} -A -o D:\PortWork\degas_newsec_hub{i}.pcap'
-            for i in range(1, max(2, len(hubs) + 1))
+            rf'"{usbpcap_cmd}" -d \\.\USBPcap{i} -b 33554432 -A -o D:\PortWork\degas_newsec_hub{i}.pcap'
+            for i in range(1, cap_count + 1)
         ],
     }
 
@@ -150,7 +167,7 @@ def stage_bundle(stage_root: Path) -> dict:
         "1. Phoenix Service Tool v10.6.0: keep ALL 10 credits intact until Xiaomi MTK V6 New Sec is ONLINE.\n"
         "   Do NOT use Old Sec (4 cr) or Premium Checker (0.5 cr).\n"
         "2. Optional USBPcap logging (run as Administrator BEFORE connecting phone):\n"
-        "   Check which USBPcapN hub hosts 0E8D:0003 (e.g. start USBPcapCMD -d \\\\.\\USBPcap4 -A -o D:\\PortWork\\degas_newsec.pcap).\n"
+        "   Check which USBPcapN hub hosts 0E8D:0003 (e.g. start USBPcapCMD -d \\\\.\\USBPcap4 -b 33554432 -A -o D:\\PortWork\\degas_newsec.pcap).\n"
         "   Decode later with: python D:\\PortWork\\mt6897-degas-recovery\\tools\\brom_probe\\usbpcap_urb_audit.py --decode D:\\PortWork\\degas_newsec.pcap\n"
         "3. Option A (Preserve OriginOS/Data): in Authorized Partition Manager / Single-Partition Flash:\n"
         "   - Target partition ONLY: logo_b (sdc78, UFS_LU2 @ 0x77400000, size 0x3000000 = 50331648 B)\n"
@@ -160,13 +177,56 @@ def stage_bundle(stage_root: Path) -> dict:
     (stage_root / "RECOVERY_CHECKLIST.txt").write_text(checklist, encoding="utf-8")
 
     usb_info = discover_usbpcap()
-    ps1 = (
-        "# Run this script in an ELEVATED (Administrator) PowerShell window BEFORE plugging phone.\n"
-        "$hub = Read-Host 'Enter USBPcap hub index (1..4, check USBPcapGUI or try USBPcap4)'\n"
-        "$out = 'D:\\PortWork\\degas_newsec_hub' + $hub + '.pcap'\n"
-        "Write-Host \"Starting capture -> $out (press Ctrl+C after Phoenix finishes)\"\n"
-        "& 'C:\\Program Files\\USBPcap\\USBPcapCMD.exe' -d \"\\\\.\\USBPcap$hub\" -A -o $out\n"
-    )
+    hub_nums = [int("".join(c for c in d if c.isdigit()) or 0) for d in usb_info.get("dos_devices", [])]
+    hub_nums = sorted(h for h in hub_nums if h > 0) or [1, 2, 3, 4]
+    hub_list_ps = ",".join(str(x) for x in hub_nums)
+    ps1 = rf"""# Auto-elevating USBPcap passive capture helper for Xiaomi 14T (degas).
+# Safe to run alongside SP Flash Tool / Phoenix Service Tool (does not touch usb2ser.sys).
+$ErrorActionPreference = 'Stop'
+$isAdmin = ([Security.Principal.WindowsPrincipal] [Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+if (-not $isAdmin) {{
+    Write-Host 'Requesting Administrator privileges for USBPcap...' -ForegroundColor Yellow
+    Start-Process powershell.exe -Verb RunAs -ArgumentList @('-NoExit', '-ExecutionPolicy', 'Bypass', '-File', "`"$PSCommandPath`"")
+    exit 0
+}}
+
+$exe = 'C:\Program Files\USBPcap\USBPcapCMD.exe'
+if (-not (Test-Path $exe)) {{
+    Write-Error "Missing $exe"
+}}
+
+$ts = Get-Date -Format 'yyyyMMdd_HHmmss'
+$allHubs = @({hub_list_ps})
+Write-Host ("Detected USBPcap hubs: " + ($allHubs -join ', ')) -ForegroundColor Cyan
+$choice = Read-Host 'Enter single hub index (e.g. 4) or press Enter for ALL hubs'
+
+if ([string]::IsNullOrWhiteSpace($choice) -or $choice.Trim().ToLower() -eq 'all') {{
+    $procs = @()
+    foreach ($h in $allHubs) {{
+        $out = "D:\PortWork\degas_cap_${{ts}}_hub${{h}}.pcap"
+        Write-Host "Starting USBPcap$h -> $out (32 MiB kernel buffer)" -ForegroundColor Green
+        $p = Start-Process -FilePath $exe -ArgumentList @('-d', "\\.\USBPcap$h", '-b', '33554432', '-A', '-o', $out) -WindowStyle Minimized -PassThru
+        $procs += [pscustomobject]@{{ Hub = $h; Proc = $p; Out = $out }}
+    }}
+    Write-Host "`nNow plug phone / run Phoenix. Press ENTER here ONLY AFTER Phoenix finishes..." -ForegroundColor Yellow
+    [void](Read-Host)
+    foreach ($item in $procs) {{
+        if (-not $item.Proc.HasExited) {{
+            Stop-Process -Id $item.Proc.Id -Force -ErrorAction SilentlyContinue
+        }}
+    }}
+    Start-Sleep -Milliseconds 400
+    foreach ($item in $procs) {{
+        $sz = if (Test-Path $item.Out) {{ (Get-Item $item.Out).Length }} else {{ 0 }}
+        Write-Host "  Hub $($item.Hub): $($item.Out) ($sz bytes)"
+    }}
+}} else {{
+    $h = $choice.Trim()
+    $out = "D:\PortWork\degas_cap_${{ts}}_hub${{h}}.pcap"
+    Write-Host "Starting USBPcap$h -> $out (press Ctrl+C AFTER Phoenix finishes)" -ForegroundColor Green
+    & $exe -d "\\.\USBPcap$h" -b 33554432 -A -o $out
+}}
+"""
     (stage_root / "CAPTURE_USB_FOR_PHOENIX.ps1").write_text(ps1, encoding="utf-8")
     return {"staged_files": staged, "checklist": str(stage_root / "RECOVERY_CHECKLIST.txt"), "usbpcap": usb_info}
 

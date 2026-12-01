@@ -1,0 +1,20 @@
+{
+  "telegram_bot_token": "PASTE_BOT_TOKEN_FROM_BOTFATHER_HERE",
+  "allowed_chat_ids": [],
+  "pair_on_first_start": true,
+  "poll_interval_sec": 60,
+  "mode": "both",
+  "auto_update_status_msg": true,
+  "web_url": "https://phoenixservicetool.com/",
+  "desktop_window_title": "Phoenix Service Tool",
+  "desktop_process_hint": "Phoenix_Service_Tool",
+  "watch_targets": [
+    "Xiaomi MTK V6 New Sec",
+    "Xiaomi MTK V6 Old Sec",
+    "Xiaomi MTK V5 Auth",
+    "Xiaomi QC Auth"
+  ],
+  "safe_refresh_click_xy": null,
+  "state_file": "D:\\PortWork\\degas_recovery_ready\\phoenix_watcher_state.json",
+  "log_file": "D:\\PortWork\\degas_recovery_ready\\phoenix_watcher.log"
+}

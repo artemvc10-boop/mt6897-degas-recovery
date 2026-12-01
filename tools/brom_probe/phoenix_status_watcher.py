@@ -549,8 +549,90 @@ def classify_reload_state(pre_user_cnt: int, post_user_cnt: int, console_diff_pc
     return "not_seen"
 
 
-def send_safe_click(hwnd: int, rel_x: int, rel_y: int) -> dict[str, Any]:
-    """Post hover + left click in client coordinates ONLY if parent HWND matches Phoenix Service Tool."""
+class _MOUSEINPUT(ctypes.Structure):
+    _fields_ = [
+        ("dx", wt.LONG),
+        ("dy", wt.LONG),
+        ("mouseData", wt.DWORD),
+        ("dwFlags", wt.DWORD),
+        ("time", wt.DWORD),
+        ("dwExtraInfo", ctypes.c_size_t),
+    ]
+
+
+class _KEYBDINPUT(ctypes.Structure):
+    _fields_ = [
+        ("wVk", wt.WORD),
+        ("wScan", wt.WORD),
+        ("dwFlags", wt.DWORD),
+        ("time", wt.DWORD),
+        ("dwExtraInfo", ctypes.c_size_t),
+    ]
+
+
+class _HARDWAREINPUT(ctypes.Structure):
+    _fields_ = [("uMsg", wt.DWORD), ("wParamL", wt.WORD), ("wParamH", wt.WORD)]
+
+
+class _INPUT_UNION(ctypes.Union):
+    _fields_ = [("mi", _MOUSEINPUT), ("ki", _KEYBDINPUT), ("hi", _HARDWAREINPUT)]
+
+
+class _WIN_INPUT(ctypes.Structure):
+    _fields_ = [("type", wt.DWORD), ("u", _INPUT_UNION)]
+
+
+class _LASTINPUTINFO(ctypes.Structure):
+    _fields_ = [("cbSize", wt.UINT), ("dwTime", wt.DWORD)]
+
+
+def _send_mouse_flag(user32: Any, flags: int) -> int:
+    inp = _WIN_INPUT(type=0, u=_INPUT_UNION(mi=_MOUSEINPUT(0, 0, 0, flags, 0, 0)))
+    return int(user32.SendInput(1, ctypes.byref(inp), ctypes.sizeof(_WIN_INPUT)))
+
+
+def _wait_brief_user_idle(user32: Any, k32: Any, min_idle_ms: int = 600, max_wait_sec: float = 2.0) -> bool:
+    """Wait briefly if user just clicked/typed so SendInput doesn't interrupt mid-drag."""
+    lii = _LASTINPUTINFO(cbSize=ctypes.sizeof(_LASTINPUTINFO), dwTime=0)
+    deadline = time.monotonic() + max_wait_sec
+    while time.monotonic() < deadline:
+        if user32.GetLastInputInfo(ctypes.byref(lii)):
+            idle_ms = (k32.GetTickCount() - lii.dwTime) & 0xFFFFFFFF
+            if idle_ms >= min_idle_ms:
+                return True
+        else:
+            return True
+        time.sleep(0.2)
+    return False
+
+
+def _switch_foreground_safe(user32: Any, k32: Any, target_hwnd: int) -> None:
+    """Temporarily attach thread input to reliably bring target_hwnd in front on Win10/11."""
+    if not target_hwnd or not win32gui.IsWindow(target_hwnd):
+        return
+    fg = user32.GetForegroundWindow()
+    if fg == target_hwnd:
+        return
+    cur_tid = k32.GetCurrentThreadId()
+    fg_tid = user32.GetWindowThreadProcessId(fg, None) if fg else 0
+    attached = False
+    if fg_tid and fg_tid != cur_tid:
+        attached = bool(user32.AttachThreadInput(cur_tid, fg_tid, True))
+    try:
+        user32.BringWindowToTop(target_hwnd)
+        user32.SetForegroundWindow(target_hwnd)
+    finally:
+        if attached:
+            user32.AttachThreadInput(cur_tid, fg_tid, False)
+
+
+def send_safe_click(hwnd: int, rel_x: int, rel_y: int, method: str = "sendinput") -> dict[str, Any]:
+    """
+    Click client coordinates (rel_x, rel_y) ONLY inside verified Phoenix Service Tool HWND.
+    - 'sendinput' (default): waits for brief idle, activates Phoenix, verifies WindowFromPoint PID,
+      clicks via Win32 SendInput (required for Delphi VCL TscButton), then restores cursor & focus.
+    - 'postmessage': quiet background WM_MOUSEMOVE + WM_LBUTTONDOWN/UP fallback.
+    """
     if not HAS_WIN32:
         raise RuntimeError("pywin32 required")
     if not (0 <= rel_x < 4096 and 0 <= rel_y < 4096):
@@ -559,10 +641,11 @@ def send_safe_click(hwnd: int, rel_x: int, rel_y: int) -> dict[str, Any]:
     if "phoenix" not in title.lower():
         raise RuntimeError(f"Refusing click: window title mismatch ({title!r})")
 
-    # Resolve nested Win32/WinForms child control under client point when present
+    # Resolve nested Win32/VCL child control under client point when present
     target_hwnd = hwnd
     pt = wt.POINT(rel_x, rel_y)
     user32 = ctypes.windll.user32
+    k32 = ctypes.windll.kernel32
     CWP_SKIPINVISIBLE_DISABLED = 0x0003
     for _ in range(16):
         child = user32.ChildWindowFromPointEx(target_hwnd, pt, CWP_SKIPINVISIBLE_DISABLED)
@@ -573,26 +656,72 @@ def send_safe_click(hwnd: int, rel_x: int, rel_y: int) -> dict[str, Any]:
         target_hwnd = int(child)
         pt = mapped
 
-    WM_MOUSEMOVE = 0x0200
-    WM_LBUTTONDOWN = 0x0201
-    WM_LBUTTONUP = 0x0202
-    lparam = ((pt.y & 0xFFFF) << 16) | (pt.x & 0xFFFF)
-    user32.PostMessageW(target_hwnd, WM_MOUSEMOVE, 0, lparam)
-    time.sleep(0.03)
-    user32.PostMessageW(target_hwnd, WM_LBUTTONDOWN, 1, lparam)
-    time.sleep(0.05)
-    user32.PostMessageW(target_hwnd, WM_LBUTTONUP, 0, lparam)
-
     try:
         cls_name = win32gui.GetClassName(target_hwnd)
     except Exception:
         cls_name = ""
-    return {
+
+    meta: dict[str, Any] = {
         "clicked_xy": [rel_x, rel_y],
         "target_hwnd": hex(int(target_hwnd)),
         "target_class": cls_name,
         "client_xy": [int(pt.x), int(pt.y)],
+        "method": method,
+        "dispatched": False,
     }
+
+    if method == "postmessage":
+        WM_MOUSEMOVE = 0x0200
+        WM_LBUTTONDOWN = 0x0201
+        WM_LBUTTONUP = 0x0202
+        lparam = ((pt.y & 0xFFFF) << 16) | (pt.x & 0xFFFF)
+        user32.PostMessageW(target_hwnd, WM_MOUSEMOVE, 0, lparam)
+        time.sleep(0.03)
+        user32.PostMessageW(target_hwnd, WM_LBUTTONDOWN, 1, lparam)
+        time.sleep(0.05)
+        user32.PostMessageW(target_hwnd, WM_LBUTTONUP, 0, lparam)
+        meta["dispatched"] = True
+        return meta
+
+    # Real hardware SendInput path (for TscButton / VCL custom controls)
+    if not _wait_brief_user_idle(user32, k32):
+        meta["aborted_reason"] = "user_active"
+        return meta
+
+    old_pt = wt.POINT()
+    has_old_pt = bool(user32.GetCursorPos(ctypes.byref(old_pt)))
+    old_fg = user32.GetForegroundWindow()
+    try:
+        _switch_foreground_safe(user32, k32, hwnd)
+        time.sleep(0.09)
+
+        sx, sy = win32gui.ClientToScreen(hwnd, (rel_x, rel_y))
+        _, expected_pid = win32process.GetWindowThreadProcessId(hwnd)
+        hit_hwnd = user32.WindowFromPoint(wt.POINT(sx, sy))
+        _, hit_pid = win32process.GetWindowThreadProcessId(hit_hwnd) if hit_hwnd else (0, 0)
+        root_hit = user32.GetAncestor(hit_hwnd, 2) if hit_hwnd else 0  # GA_ROOT = 2
+        root_title = win32gui.GetWindowText(root_hit) if root_hit else ""
+        if not hit_hwnd or hit_pid != expected_pid or ("phoenix" not in root_title.lower() and root_hit != hwnd):
+            meta["aborted_reason"] = "covered_or_locked"
+            return meta
+
+        user32.SetCursorPos(sx, sy)
+        time.sleep(0.05)
+        MOUSEEVENTF_LEFTDOWN = 0x0002
+        MOUSEEVENTF_LEFTUP = 0x0004
+        n1 = _send_mouse_flag(user32, MOUSEEVENTF_LEFTDOWN)
+        time.sleep(0.07)
+        n2 = _send_mouse_flag(user32, MOUSEEVENTF_LEFTUP)
+        time.sleep(0.08)
+        meta["dispatched"] = (n1 == 1 and n2 == 1)
+        if not meta["dispatched"]:
+            meta["aborted_reason"] = "sendinput_zero"
+        return meta
+    finally:
+        if has_old_pt:
+            user32.SetCursorPos(old_pt.x, old_pt.y)
+        if old_fg and old_fg != hwnd:
+            _switch_foreground_safe(user32, k32, old_fg)
 
 
 @dataclass
@@ -613,12 +742,14 @@ class WatcherConfig:
         "Xiaomi QC Auth",
     ])
     safe_refresh_click_xy: list[int] | None = None
+    safe_click_method: str = "sendinput"
     state_file: str = r"D:\PortWork\degas_recovery_ready\phoenix_watcher_state.json"
     log_file: str = r"D:\PortWork\degas_recovery_ready\phoenix_watcher.log"
 
     @classmethod
     def load(cls, path: Path) -> "WatcherConfig":
         raw = json.loads(path.read_text(encoding="utf-8"))
+        cm = raw.get("safe_click_method", "sendinput")
         return cls(
             telegram_bot_token=raw.get("telegram_bot_token", os.environ.get("TELEGRAM_BOT_TOKEN", "")),
             allowed_chat_ids=[int(x) for x in raw.get("allowed_chat_ids", [])],
@@ -636,6 +767,7 @@ class WatcherConfig:
                 "Xiaomi QC Auth",
             ])),
             safe_refresh_click_xy=raw.get("safe_refresh_click_xy"),
+            safe_click_method=cm if cm in ("sendinput", "postmessage") else "sendinput",
             state_file=raw.get("state_file", r"D:\PortWork\degas_recovery_ready\phoenix_watcher_state.json"),
             log_file=raw.get("log_file", r"D:\PortWork\degas_recovery_ready\phoenix_watcher.log"),
         )
@@ -654,6 +786,7 @@ class WatcherConfig:
             "desktop_process_hint": self.desktop_process_hint,
             "watch_targets": self.watch_targets,
             "safe_refresh_click_xy": self.safe_refresh_click_xy,
+            "safe_click_method": self.safe_click_method,
             "state_file": self.state_file,
             "log_file": self.log_file,
         }, indent=2, ensure_ascii=False), encoding="utf-8")
@@ -867,14 +1000,17 @@ class PhoenixWatcher:
             except Exception as exc:
                 self.log.warning("Pre-click capture skipped for PID %s: %s", pid, exc)
 
-            click_meta = send_safe_click(hwnd, cx, cy)
+            click_meta = send_safe_click(hwnd, cx, cy, method=self.cfg.safe_click_method)
             click_ts = dt.datetime.now().strftime("%H:%M:%S")
-            time.sleep(0.65)
-            try:
-                mid_png = capture_window_png(hwnd, redact_top_banner=False)
-            except Exception:
-                mid_png = None
-            time.sleep(1.85)
+            if click_meta.get("dispatched"):
+                time.sleep(0.65)
+                try:
+                    mid_png = capture_window_png(hwnd, redact_top_banner=False)
+                except Exception:
+                    mid_png = None
+                time.sleep(1.85)
+            else:
+                self.log.warning("Click skipped (%s) for PID %s", click_meta.get("aborted_reason"), pid)
 
         uia_txt = read_uia_text_for_pid(pid)
         png_bytes: bytes | None = None
@@ -911,12 +1047,19 @@ class PhoenixWatcher:
                 diffs.append(_console_pane_diff_pct(mid_png, png_bytes))
             max_diff = max(diffs) if diffs else 0.0
             post_user_cnt = int(parsed.get("loading_user_ok_count", 0))
-            reloaded_state = classify_reload_state(pre_user_cnt, post_user_cnt, max_diff)
+            reloaded_state = (
+                classify_reload_state(pre_user_cnt, post_user_cnt, max_diff)
+                if click_meta.get("dispatched")
+                else "skipped"
+            )
             parsed["click_verify"] = {
                 "xy": click_meta["clicked_xy"],
                 "ts": click_ts or dt.datetime.now().strftime("%H:%M:%S"),
                 "target_hwnd": click_meta["target_hwnd"],
                 "target_class": click_meta.get("target_class", ""),
+                "method": click_meta.get("method", "sendinput"),
+                "dispatched": bool(click_meta.get("dispatched")),
+                "aborted_reason": click_meta.get("aborted_reason", ""),
                 "loading_user_ok": bool(parsed.get("loading_user_ok")),
                 "loading_server_ok": bool(parsed.get("loading_server_ok")),
                 "prev_user_ok_count": pre_user_cnt,
@@ -1066,23 +1209,28 @@ class PhoenixWatcher:
                 pre_c = cv.get("prev_user_ok_count", 0)
                 post_c = cv.get("user_ok_count", 0)
                 rst = cv.get("reloaded_state", "")
+                mth = _html_esc(str(cv.get("method", "sendinput")))
                 cls_tag = f", <code>{_html_esc(cv['target_class'])}</code>" if cv.get("target_class") else ""
-                lines.append(f"\n🖱 Авто-клик <code>{cx}, {cy}</code> (<code>{ts}</code>{cls_tag}): ✅ отправлен")
-                srv_badge = " + <code>Loading Server Information...OK</code>" if cv.get("loading_server_ok") else ""
-                if rst in ("appended", "reprinted"):
-                    lines.append(
-                        f"  ✅ <b>Консоль обновилась заново:</b> <code>Loading User Information...OK</code>{srv_badge} "
-                        f"(Δ <code>{diff_pct}%</code>, повторов: <code>{pre_c}→{post_c}</code>)"
-                    )
-                elif rst == "unchanged":
-                    lines.append(
-                        f"  ⚠️ <code>Loading User Information...OK</code> видна, но консоль не обновилась "
-                        f"(Δ <code>{diff_pct}%</code>) — возможно, кнопка игнорирует фоновый клик"
-                    )
+                if not cv.get("dispatched", True):
+                    why = _html_esc(str(cv.get("aborted_reason", "skipped")))
+                    lines.append(f"\n🖱 Авто-клик <code>{cx}, {cy}</code> (<code>{ts}</code>, <code>{mth}</code>): ⏭ пропущен (<code>{why}</code>)")
                 else:
-                    lines.append(
-                        f"  ❌ <code>Loading User Information...OK</code> не обнаружена после клика (Δ <code>{diff_pct}%</code>)"
-                    )
+                    lines.append(f"\n🖱 Авто-клик <code>{cx}, {cy}</code> (<code>{ts}</code>, <code>{mth}</code>{cls_tag}): ✅ отправлен")
+                    srv_badge = " + <code>Loading Server Information...OK</code>" if cv.get("loading_server_ok") else ""
+                    if rst in ("appended", "reprinted"):
+                        lines.append(
+                            f"  ✅ <b>Консоль обновилась заново:</b> <code>Loading User Information...OK</code>{srv_badge} "
+                            f"(Δ <code>{diff_pct}%</code>, повторов: <code>{pre_c}→{post_c}</code>)"
+                        )
+                    elif rst == "unchanged":
+                        lines.append(
+                            f"  ⚠️ <code>Loading User Information...OK</code> видна, но консоль не обновилась "
+                            f"(Δ <code>{diff_pct}%</code>)"
+                        )
+                    else:
+                        lines.append(
+                            f"  ❌ <code>Loading User Information...OK</code> не обнаружена после клика (Δ <code>{diff_pct}%</code>)"
+                        )
             else:
                 lines.append(f"\n🖱 Авто-клик обновления: <code>{cx}, {cy}</code> (/setclick off)")
 
@@ -1441,7 +1589,9 @@ def run_self_test() -> int:
                 "xy": [985, 36],
                 "ts": "19:25:00",
                 "target_hwnd": "0x1234",
-                "target_class": "Qt5QWindow",
+                "target_class": "TscButton",
+                "method": "sendinput",
+                "dispatched": True,
                 "loading_user_ok": True,
                 "loading_server_ok": True,
                 "prev_user_ok_count": 1,
@@ -1450,8 +1600,18 @@ def run_self_test() -> int:
                 "reloaded_state": "reprinted",
             },
         }
+        assert cfg.safe_click_method == "sendinput"
         click_msg = w.format_status_message()
-        assert "Консоль обновилась заново" in click_msg and "Loading User Information...OK" in click_msg
+        assert "Консоль обновилась заново" in click_msg and "sendinput" in click_msg
+        w.last_desktop["click_verify"] = {
+            "xy": [985, 36],
+            "ts": "19:25:10",
+            "method": "sendinput",
+            "dispatched": False,
+            "aborted_reason": "covered_or_locked",
+            "reloaded_state": "skipped",
+        }
+        assert "covered_or_locked" in w.format_status_message()
         w.last_web = {"cloudflare_blocked": True}
         w.cfg.mode = "both"
         assert "Cloudflare" in w.format_status_message()
@@ -1511,6 +1671,8 @@ def run_self_test() -> int:
 
     elev_self = is_pid_elevated(os.getpid())
     assert elev_self is None or isinstance(elev_self, bool)
+    expected_input_sz = 40 if ctypes.sizeof(ctypes.c_void_p) == 8 else 28
+    assert ctypes.sizeof(_WIN_INPUT) == expected_input_sz, ctypes.sizeof(_WIN_INPUT)
 
     print("SELF_TEST PASS:", json.dumps({
         "web_services_parsed": parsed["raw_count"],
@@ -1520,6 +1682,7 @@ def run_self_test() -> int:
         "dark_ui_2x_ocr_ok": dark_ocr_tested,
         "console_diff_ok": console_diff_tested,
         "grid_overlay_ok": grid_tested,
+        "sendinput_struct_bytes": ctypes.sizeof(_WIN_INPUT),
         "token_elevation_api_ok": isinstance(elev_self, bool),
     }, ensure_ascii=False))
     return 0

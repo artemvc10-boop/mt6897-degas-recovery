@@ -15,6 +15,7 @@
     "Xiaomi QC Auth"
   ],
   "safe_refresh_click_xy": null,
+  "safe_click_method": "sendinput",
   "state_file": "D:\\PortWork\\degas_recovery_ready\\phoenix_watcher_state.json",
   "log_file": "D:\\PortWork\\degas_recovery_ready\\phoenix_watcher.log"
 }

@@ -117,6 +117,54 @@ def _has_lxml() -> bool:
         return False
 
 
+def _build_target_regex(target: str) -> re.Pattern[str]:
+    """Compile tolerant whitespace/OCR-glyph pattern while keeping service tiers distinct."""
+    parts: list[str] = []
+    for tok in target.split():
+        up = tok.upper()
+        if up == "MTK":
+            parts.append(r"(?:[MN]TK)?")
+        elif up == "V5":
+            parts.append(r"(?:V5|VS)")
+        elif up == "NEW":
+            parts.append(r"Ne[wu]")
+        else:
+            parts.append(re.escape(tok))
+    expr = r"\s*".join(parts)
+    expr = expr.replace(r"(?:[MN]TK)?\s*", r"(?:[MN]TK\s*)?")
+    return re.compile(expr, re.I)
+
+
+def _group_ocr_words_by_row(raw_word_lines: list[str]) -> str:
+    """Reassemble WinRT OCR words into left-to-right table rows by Y coordinate."""
+    words: list[tuple[int, int, int, str]] = []
+    for ln in raw_word_lines:
+        parts = ln.split("|", 3)
+        if len(parts) != 4:
+            continue
+        try:
+            words.append((int(parts[0]), int(parts[1]), int(parts[2]), parts[3]))
+        except ValueError:
+            continue
+    if not words:
+        return "\n".join(raw_word_lines)
+    words.sort(key=lambda t: t[0])
+    rows: list[dict[str, Any]] = []
+    for y, h, x, txt in words:
+        cy = y + max(1, h) * 0.5
+        if rows and abs(cy - rows[-1]["cy"]) <= max(8.0, h * 0.65):
+            rows[-1]["items"].append((x, txt))
+            n = rows[-1]["n"]
+            rows[-1]["cy"] = (rows[-1]["cy"] * n + cy) / (n + 1)
+            rows[-1]["n"] = n + 1
+        else:
+            rows.append({"cy": cy, "n": 1, "items": [(x, txt)]})
+    return "\n".join(
+        " ".join(t for _x, t in sorted(r["items"], key=lambda it: it[0]))
+        for r in rows
+    )
+
+
 def parse_desktop_text_for_targets(text: str, targets: list[str]) -> dict[str, Any]:
     """
     Interpret UIAutomation + OCR text captured from Phoenix Service Tool window.
@@ -128,26 +176,26 @@ def parse_desktop_text_for_targets(text: str, targets: list[str]) -> dict[str, A
 
     for target in targets:
         # Look for target name within a local 140-char window for ONLINE/OFFLINE/FAIL/Checking
-        esc = re.escape(target).replace(r"\ ", r"\s+")
-        for m in re.finditer(esc, joined, re.I):
+        rx = _build_target_regex(target)
+        for m in rx.finditer(joined):
             window = joined[m.start() : min(len(joined), m.end() + 140)]
             w_up = window.upper()
-            if "ONLINE" in w_up and "OFFLINE" not in w_up:
+            if re.search(r"ONL[I1L]NE|ONUNE", w_up) and not re.search(r"OFFL[I1L]NE|OFFUNE", w_up):
                 found_targets[target] = "ONLINE"
-            elif "OFFLINE" in w_up or "SERVER OFFLINE" in w_up:
+            elif re.search(r"OFFL[I1L]NE|OFFUNE|SERVER\s*OFFL[I1L]NE", w_up):
                 found_targets[target] = "OFFLINE"
             elif "MAINTENANCE" in w_up:
                 found_targets[target] = "MAINTENANCE"
             else:
                 found_targets.setdefault(target, "SEEN_UNKNOWN")
 
-    server_fail = bool(re.search(r"FAIL\s*\(\s*Server\s*Offline\s*\)", joined, re.I))
-    server_ok = bool(re.search(r"Checking\s+server\.{0,3}\s*(OK|ONLINE|Connected)", joined, re.I))
+    server_fail = bool(re.search(r"FAIL\s*[\(\[C]?\s*Server\s*Offl[i1l]ne", joined, re.I))
+    server_ok = bool(re.search(r"Checking\s+server\.{0,3}\s*(OK|ONL[I1L]NE|Connected)", joined, re.I))
     degas_seen = bool(re.search(r"\b(degas|Xiaomi\s+14T)\b", joined, re.I))
 
     safe_excerpt: list[str] = []
     for ln in lines:
-        if any(k in ln.lower() for k in ("new sec", "old sec", "offline", "online", "checking server", "degas", "14t", "mtk v6", "mtk v5", "credit")):
+        if any(k in ln.lower() for k in ("new sec", "neu sec", "old sec", "offline", "online", "checking server", "degas", "14t", "mtk v6", "mtk v5", "credit")):
             masked = re.sub(r"(?i)(user(?:name)?|account|login)\s*[:=]\s*\S+", r"\1: <REDACTED>", ln)
             safe_excerpt.append(masked)
 
@@ -162,7 +210,7 @@ def parse_desktop_text_for_targets(text: str, targets: list[str]) -> dict[str, A
 
 
 def winrt_ocr_image_bytes(png_bytes: bytes) -> str:
-    """Run native Windows 10/11 WinRT OCR on an in-memory PNG via temporary file."""
+    """Run native Windows 10/11 WinRT OCR (en-US primary) and group word boxes by row."""
     with tempfile.NamedTemporaryFile(suffix=".png", delete=False) as tf:
         tf.write(png_bytes)
         tmp_path = Path(tf.name)
@@ -173,6 +221,7 @@ Add-Type -AssemblyName System.Runtime.WindowsRuntime
 $null = [Windows.Storage.StorageFile, Windows.Storage, ContentType=WindowsRuntime]
 $null = [Windows.Graphics.Imaging.BitmapDecoder, Windows.Graphics.Imaging, ContentType=WindowsRuntime]
 $null = [Windows.Media.Ocr.OcrEngine, Windows.Foundation, ContentType=WindowsRuntime]
+$null = [Windows.Globalization.Language, Windows.Globalization, ContentType=WindowsRuntime]
 $asTaskGeneric = ([System.WindowsRuntimeSystemExtensions].GetMethods() | Where-Object {{
     $_.Name -eq 'AsTask' -and $_.GetParameters().Count -eq 1 -and $_.GetParameters()[0].ParameterType.Name -eq 'IAsyncOperation`1'
 }})[0]
@@ -185,14 +234,19 @@ $file = Await ([Windows.Storage.StorageFile]::GetFileFromPathAsync("{tmp_path}")
 $stream = Await ($file.OpenAsync([Windows.Storage.FileAccessMode]::Read)) ([Windows.Storage.Streams.IRandomAccessStream])
 $decoder = Await ([Windows.Graphics.Imaging.BitmapDecoder]::CreateAsync($stream)) ([Windows.Graphics.Imaging.BitmapDecoder])
 $bitmap = Await ($decoder.GetSoftwareBitmapAsync()) ([Windows.Graphics.Imaging.SoftwareBitmap])
-$engine = [Windows.Media.Ocr.OcrEngine]::TryCreateFromUserProfileLanguages()
-if ($null -eq $engine) {{
+$engine = $null
+try {{
     $lang = New-Object Windows.Globalization.Language("en-US")
     $engine = [Windows.Media.Ocr.OcrEngine]::TryCreateFromLanguage($lang)
+}} catch {{}}
+if ($null -eq $engine) {{
+    $engine = [Windows.Media.Ocr.OcrEngine]::TryCreateFromUserProfileLanguages()
 }}
 $res = Await ($engine.RecognizeAsync($bitmap)) ([Windows.Media.Ocr.OcrResult])
 foreach ($ln in $res.Lines) {{
-    Write-Output $ln.Text
+    foreach ($w in $ln.Words) {{
+        Write-Output ("{{0}}|{{1}}|{{2}}|{{3}}" -f [int]$w.BoundingRect.Y, [int]$w.BoundingRect.Height, [int]$w.BoundingRect.X, $w.Text)
+    }}
 }}
 $stream.Dispose()
 '''
@@ -202,9 +256,104 @@ $stream.Dispose()
         )
         if r.returncode != 0:
             raise RuntimeError(r.stderr.strip() or f"WinRT OCR failed rc={r.returncode}")
-        return r.stdout.strip()
+        return _group_ocr_words_by_row(r.stdout.splitlines())
     finally:
         tmp_path.unlink(missing_ok=True)
+
+
+def _is_blank_png(png_bytes: bytes) -> bool:
+    """Return True if captured window bitmap is effectively all-black (e.g. UIPI blocked)."""
+    if not HAS_WIN32:
+        return False
+    img = Image.open(io.BytesIO(png_bytes)).convert("RGB")
+    extrema = img.getextrema()
+    return all(hi <= 4 for (_lo, hi) in extrema)
+
+
+def _enhance_dark_ui_png_for_ocr(png_bytes: bytes, crop_left_ratio: float | None = None) -> bytes:
+    """Maximize RGB channel luminance, invert dark background, optionally crop left pane, and upscale 3x."""
+    from PIL import ImageChops, ImageOps
+    img = Image.open(io.BytesIO(png_bytes)).convert("RGB")
+    if crop_left_ratio and 0.1 < crop_left_ratio < 1.0:
+        img = img.crop((0, 0, int(img.width * crop_left_ratio), img.height))
+    r, g, b = img.split()
+    max_ch = ImageChops.lighter(ImageChops.lighter(r, g), b)
+    inv = ImageOps.invert(max_ch)
+    inv = ImageOps.autocontrast(inv, cutoff=1)
+    resample = Image.Resampling.LANCZOS if hasattr(Image, "Resampling") else Image.LANCZOS
+    scaled = inv.resize((max(1, inv.width * 3), max(1, inv.height * 3)), resample=resample)
+    buf = io.BytesIO()
+    scaled.save(buf, format="PNG")
+    return buf.getvalue()
+
+
+def extract_text_from_window_png(png_bytes: bytes, targets: list[str] | None = None) -> tuple[str, bool]:
+    """Run WinRT OCR on captured PNG plus a 3x inverted high-contrast pass for Phoenix log panes."""
+    if _is_blank_png(png_bytes):
+        return "", True
+    raw_txt = winrt_ocr_image_bytes(png_bytes)
+    need_boost = True
+    if targets:
+        parsed_raw = parse_desktop_text_for_targets(raw_txt, targets)
+        if len(parsed_raw["targets"]) >= min(2, len(targets)):
+            need_boost = False
+    if not need_boost:
+        return raw_txt, False
+
+    img = Image.open(io.BytesIO(png_bytes))
+    crop_ratio = 0.46 if (img.width >= 700 and img.height >= 450) else None
+    enh_txt = winrt_ocr_image_bytes(_enhance_dark_ui_png_for_ocr(png_bytes, crop_left_ratio=crop_ratio))
+    merged: list[str] = []
+    seen: set[str] = set()
+    for block in (enh_txt, raw_txt):
+        for ln in block.splitlines():
+            clean = ln.strip()
+            if clean and clean not in seen:
+                seen.add(clean)
+                merged.append(clean)
+    return "\n".join(merged), False
+
+
+def is_self_elevated() -> bool:
+    """Return True when the current Python process holds Administrator privileges."""
+    if os.name != "nt":
+        return False
+    try:
+        return bool(ctypes.windll.shell32.IsUserAnAdmin())
+    except Exception:
+        return False
+
+
+def is_pid_elevated(pid: int) -> bool | None:
+    """Inspect TokenElevation for another local PID without requiring full VM access."""
+    if os.name != "nt" or not pid:
+        return None
+    PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+    TOKEN_QUERY = 0x0008
+    TokenElevation = 20
+    k32 = ctypes.windll.kernel32
+    adv = ctypes.windll.advapi32
+    h_proc = k32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, int(pid))
+    if not h_proc:
+        return None
+    h_tok = wt.HANDLE()
+    try:
+        if not adv.OpenProcessToken(h_proc, TOKEN_QUERY, ctypes.byref(h_tok)):
+            return None
+        elev = wt.DWORD(0)
+        ret_len = wt.DWORD(0)
+        if not adv.GetTokenInformation(h_tok, TokenElevation, ctypes.byref(elev), ctypes.sizeof(elev), ctypes.byref(ret_len)):
+            return None
+        return bool(elev.value)
+    finally:
+        if h_tok.value:
+            k32.CloseHandle(h_tok)
+        k32.CloseHandle(h_proc)
+
+
+def check_uipi_blocked(pid: int) -> bool:
+    """True if target PID runs elevated while this watcher process runs non-elevated."""
+    return bool(is_pid_elevated(pid) and not is_self_elevated())
 
 
 def find_phoenix_window(title_hint: str = "Phoenix Service Tool") -> tuple[int, int, str] | None:
@@ -394,7 +543,7 @@ class WatcherConfig:
     allowed_chat_ids: list[int] = field(default_factory=list)
     pair_on_first_start: bool = True
     poll_interval_sec: int = 60
-    mode: str = "both"
+    mode: str = "desktop"
     auto_update_status_msg: bool = True
     web_url: str = DEFAULT_WEB_URL
     desktop_window_title: str = "Phoenix Service Tool"
@@ -417,7 +566,7 @@ class WatcherConfig:
             allowed_chat_ids=[int(x) for x in raw.get("allowed_chat_ids", [])],
             pair_on_first_start=bool(raw.get("pair_on_first_start", True)),
             poll_interval_sec=max(15, int(raw.get("poll_interval_sec", 60))),
-            mode=raw.get("mode", "both") if raw.get("mode") in ("both", "web", "desktop") else "both",
+            mode=raw.get("mode", "desktop") if raw.get("mode") in ("both", "web", "desktop") else "desktop",
             auto_update_status_msg=bool(raw.get("auto_update_status_msg", True)),
             web_url=raw.get("web_url", DEFAULT_WEB_URL),
             desktop_window_title=raw.get("desktop_window_title", "Phoenix Service Tool"),
@@ -595,6 +744,16 @@ class PhoenixWatcher:
             timeout=15,
             headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) PhoenixWatcher/1.0"},
         )
+        if r.status_code == 403 and (
+            "challenge" in r.headers.get("cf-mitigated", "").lower()
+            or "just a moment" in r.text[:500].lower()
+        ):
+            return {
+                "cloudflare_blocked": True,
+                "headline": "Cloudflare challenge (403)",
+                "services": {},
+                "raw_count": 0,
+            }
         r.raise_for_status()
         return parse_web_status_html(r.text)
 
@@ -603,6 +762,35 @@ class PhoenixWatcher:
         if not win:
             return {"window_found": False, "targets": {}, "excerpt": []}, None
         hwnd, pid, title = win
+
+        uipi_blocked = check_uipi_blocked(pid)
+        minimized = bool(HAS_WIN32 and win32gui.IsIconic(hwnd))
+        if uipi_blocked:
+            self.log.warning("UIPI access mismatch: PID %s runs elevated while watcher is non-admin", pid)
+            return {
+                "window_found": True,
+                "pid": pid,
+                "window_title": title,
+                "uipi_blocked": True,
+                "minimized": minimized,
+                "targets": {},
+                "excerpt": [],
+                "line_count": 0,
+            }, None
+
+        if minimized:
+            self.log.warning("Phoenix window PID %s is minimized; cannot capture bitmap", pid)
+            return {
+                "window_found": True,
+                "pid": pid,
+                "window_title": title,
+                "uipi_blocked": False,
+                "minimized": True,
+                "targets": {},
+                "excerpt": [],
+                "line_count": 0,
+            }, None
+
         if self.cfg.safe_refresh_click_xy and len(self.cfg.safe_refresh_click_xy) == 2:
             send_safe_click(hwnd, int(self.cfg.safe_refresh_click_xy[0]), int(self.cfg.safe_refresh_click_xy[1]))
             time.sleep(1.5)
@@ -610,17 +798,27 @@ class PhoenixWatcher:
         uia_txt = read_uia_text_for_pid(pid)
         png_bytes: bytes | None = None
         ocr_txt = ""
+        blank_capture = False
+        capture_error: str | None = None
         try:
             png_bytes = capture_window_png(hwnd, redact_top_banner=False)
-            ocr_txt = winrt_ocr_image_bytes(png_bytes)
+            ocr_txt, blank_capture = extract_text_from_window_png(png_bytes, self.cfg.watch_targets)
+            if blank_capture:
+                self.log.warning("PrintWindow returned blank/black bitmap for PID %s", pid)
         except Exception as exc:
-            self.log.debug("Window capture/OCR fallback skipped: %s", exc)
+            capture_error = str(exc)
+            self.log.warning("Window capture/OCR failed for PID %s: %s", pid, exc)
 
         combined = "\n".join(x for x in (uia_txt, ocr_txt) if x)
         parsed = parse_desktop_text_for_targets(combined, self.cfg.watch_targets)
         parsed["window_found"] = True
         parsed["pid"] = pid
         parsed["window_title"] = title
+        parsed["uipi_blocked"] = False
+        parsed["minimized"] = False
+        parsed["blank_capture"] = blank_capture
+        if capture_error:
+            parsed["capture_error"] = capture_error
         return parsed, png_bytes
 
     def compute_changes(self, prev_web: dict, new_web: dict, prev_desk: dict, new_desk: dict) -> tuple[list[str], bool]:
@@ -708,12 +906,24 @@ class PhoenixWatcher:
             else:
                 lines.append(f"• Окно активно (PID <code>{self.last_desktop.get('pid')}</code>)")
                 tmap = self.last_desktop.get("targets", {})
-                if tmap:
+                if self.last_desktop.get("uipi_blocked"):
+                    lines.append(
+                        "  🔒 <b>Нет доступа (UIPI):</b> Phoenix запущен от Администратора, а бот — нет. "
+                        "Перезапусти <code>RUN_PHOENIX_WATCHER.ps1</code> от Администратора."
+                    )
+                elif self.last_desktop.get("minimized"):
+                    lines.append("  🪟 Окно Phoenix свёрнуто в панель задач — разверни его на рабочем столе.")
+                elif self.last_desktop.get("capture_error"):
+                    lines.append(f"  ⚠️ Ошибка чтения окна: <code>{_html_esc(str(self.last_desktop['capture_error'])[:140])}</code>")
+                elif self.last_desktop.get("blank_capture"):
+                    lines.append("  ⚠️ Получен чёрный кадр (<code>PrintWindow</code>) — проверь права Администратора и видимость окна.")
+                elif tmap:
                     for t, st in tmap.items():
                         icon = "🟢" if st == "ONLINE" else ("🔴" if st == "OFFLINE" else "🟡")
                         lines.append(f"  {icon} <b>{_html_esc(t)}</b>: <code>{st}</code>")
                 else:
-                    lines.append("  ℹ️ Строки New/Old Sec пока не распознаны (открой вкладку Flash/Service с degas).")
+                    lc = int(self.last_desktop.get("line_count", 0))
+                    lines.append(f"  ℹ️ Распознано строк: <code>{lc}</code>, но New/Old Sec не найдены (открой вкладку Flash с Xiaomi).")
                 if self.last_desktop.get("server_fail_banner"):
                     lines.append("  🔴 Обнаружен лог: <code>FAIL ( Server Offline )</code>")
 
@@ -721,6 +931,8 @@ class PhoenixWatcher:
             lines.append("\n<b>🌐 Сайт phoenixservicetool.com:</b>")
             if not self.last_web:
                 lines.append("• Данных сайта пока нет.")
+            elif self.last_web.get("cloudflare_blocked"):
+                lines.append("• Сайт закрыт Cloudflare-проверкой (<code>403 challenge</code>). Карточки <code>Xiaomi MTK V6 New Sec</code> на сайте всё равно нет — используй <code>/mode desktop</code>.")
             else:
                 hd = self.last_web.get("headline") or "—"
                 rt = self.last_web.get("online_ratio") or "?"
@@ -840,9 +1052,19 @@ class PhoenixWatcher:
             win = find_phoenix_window(self.cfg.desktop_window_title)
             if not win:
                 return "⚠️ Окно <code>Phoenix Service Tool</code> не найдено на рабочем столе."
-            hwnd, _pid, _title = win
+            hwnd, pid, _title = win
+            if check_uipi_blocked(pid):
+                return (
+                    f"🔒 <b>Нет доступа к окну PID {pid} (UIPI):</b> "
+                    "Phoenix запущен от Администратора, а вотчер — без прав администратора.\n"
+                    "Перезапусти <code>RUN_PHOENIX_WATCHER.ps1</code> — он сам запросит права Администратора."
+                )
+            if HAS_WIN32 and win32gui.IsIconic(hwnd):
+                return "🪟 Окно <code>Phoenix Service Tool</code> свёрнуто в панель задач — разверни его на рабочем столе."
             use_grid = (cmd == "/grid")
             png_bytes = capture_window_png(hwnd, redact_top_banner=True, overlay_grid=use_grid)
+            if _is_blank_png(png_bytes):
+                return "⚠️ Захвачен пустой (чёрный) кадр. Проверь, что окно Phoenix не свёрнуто и бот запущен от Администратора."
             if use_grid:
                 cap = (
                     "📐 Сетка координат Phoenix (клиентские X=голуб., Y=жёлт.)\n"
@@ -852,9 +1074,9 @@ class PhoenixWatcher:
             else:
                 ocr_txt = ""
                 try:
-                    ocr_txt = winrt_ocr_image_bytes(png_bytes)
-                except Exception:
-                    pass
+                    ocr_txt, _ = extract_text_from_window_png(png_bytes, self.cfg.watch_targets)
+                except Exception as exc:
+                    self.log.warning("/snap OCR error: %s", exc)
                 parsed = parse_desktop_text_for_targets(ocr_txt, self.cfg.watch_targets)
                 cap = "📸 Phoenix Service Tool"
                 if parsed["excerpt"]:
@@ -1066,14 +1288,26 @@ def run_self_test() -> int:
         assert cfg.safe_refresh_click_xy == [420, 180]
         w.handle_command(111222, "/setclick off")
         assert cfg.safe_refresh_click_xy is None
+        assert cfg.mode == "desktop"
+        w.last_desktop = {"window_found": True, "pid": 999, "uipi_blocked": True, "targets": {}, "excerpt": []}
+        assert "UIPI" in w.format_status_message()
+        w.last_web = {"cloudflare_blocked": True}
+        w.cfg.mode = "both"
+        assert "Cloudflare" in w.format_status_message()
         kb_flat = [btn["callback_data"] for row in w.build_keyboard()["inline_keyboard"] for btn in row]
         assert "grid" in kb_flat and "check_now" in kb_flat
 
-    # 4. Test native Windows WinRT OCR & coordinate grid overlay on synthetic PNG image
+    # 4. Test native Windows WinRT OCR, dark-UI 2x contrast boost, blank detection & grid overlay
     ocr_tested = False
+    dark_ocr_tested = False
     grid_tested = False
     if HAS_WIN32:
         from PIL import ImageDraw, ImageFont
+        blank = Image.new("RGB", (64, 64), color=(0, 0, 0))
+        b_buf = io.BytesIO()
+        blank.save(b_buf, format="PNG")
+        assert _is_blank_png(b_buf.getvalue()) is True
+
         img = Image.new("RGB", (680, 160), color=(18, 22, 28))
         draw = ImageDraw.Draw(img)
         font = ImageFont.load_default(size=24) if hasattr(ImageFont, "load_default") else None
@@ -1081,19 +1315,38 @@ def run_self_test() -> int:
         draw.text((20, 65), "Checking server OK degas", fill=(120, 255, 160), font=font)
         buf = io.BytesIO()
         img.save(buf, format="PNG")
-        ocr_out = winrt_ocr_image_bytes(buf.getvalue())
-        assert "xiaomi" in ocr_out.lower() and "online" in ocr_out.lower(), ocr_out
+        raw_png = buf.getvalue()
+        assert _is_blank_png(raw_png) is False
+        ocr_out, is_blank = extract_text_from_window_png(raw_png, ["Xiaomi MTK V6 New Sec"])
+        assert not is_blank and "xiaomi" in ocr_out.lower() and "online" in ocr_out.lower(), ocr_out
         ocr_tested = True
+
+        # Phoenix-like dark theme small red text test for 2x inverted OCR booster
+        dark = Image.new("RGB", (520, 90), color=(12, 12, 14))
+        dd = ImageDraw.Draw(dark)
+        small_font = ImageFont.load_default(size=12) if hasattr(ImageFont, "load_default") else None
+        dd.text((16, 18), "Xiaomi MTK V6 New Sec   Credit: 10   OFFLINE", fill=(220, 50, 50), font=small_font)
+        d_buf = io.BytesIO()
+        dark.save(d_buf, format="PNG")
+        dark_txt, dark_blank = extract_text_from_window_png(d_buf.getvalue(), ["Xiaomi MTK V6 New Sec"])
+        assert not dark_blank and "offline" in dark_txt.lower(), dark_txt
+        dark_ocr_tested = True
+
         grid_img = _draw_coordinate_grid(img, origin_x=8, origin_y=32, safe_top_offset=64)
         assert grid_img.size == img.size and grid_img.tobytes() != img.tobytes()
         grid_tested = True
+
+    elev_self = is_pid_elevated(os.getpid())
+    assert elev_self is None or isinstance(elev_self, bool)
 
     print("SELF_TEST PASS:", json.dumps({
         "web_services_parsed": parsed["raw_count"],
         "diff_events": ch,
         "critical_alert": crit,
         "winrt_ocr_e2e_ok": ocr_tested,
+        "dark_ui_2x_ocr_ok": dark_ocr_tested,
         "grid_overlay_ok": grid_tested,
+        "token_elevation_api_ok": isinstance(elev_self, bool),
     }, ensure_ascii=False))
     return 0
 

@@ -3,7 +3,7 @@
   "allowed_chat_ids": [],
   "pair_on_first_start": true,
   "poll_interval_sec": 60,
-  "mode": "both",
+  "mode": "desktop",
   "auto_update_status_msg": true,
   "web_url": "https://phoenixservicetool.com/",
   "desktop_window_title": "Phoenix Service Tool",

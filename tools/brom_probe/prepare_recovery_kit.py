@@ -198,9 +198,10 @@ if (-not (Test-Path $exe)) {{
 $ts = Get-Date -Format 'yyyyMMdd_HHmmss'
 $allHubs = @({hub_list_ps})
 Write-Host ("Detected USBPcap hubs: " + ($allHubs -join ', ')) -ForegroundColor Cyan
-$choice = Read-Host 'Enter single hub index (e.g. 4) or press Enter for ALL hubs'
+$choice = Read-Host 'Enter hub (press Enter for 4 [verified degas COM8], or type all for 1..4)'
+if ([string]::IsNullOrWhiteSpace($choice)) {{ $choice = '4' }}
 
-if ([string]::IsNullOrWhiteSpace($choice) -or $choice.Trim().ToLower() -eq 'all') {{
+if ($choice.Trim().ToLower() -eq 'all') {{
     $procs = @()
     foreach ($h in $allHubs) {{
         $out = "D:\PortWork\degas_cap_${{ts}}_hub${{h}}.pcap"

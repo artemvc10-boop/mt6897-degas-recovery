@@ -26,5 +26,5 @@ Comparing SHA-256 of all public RSA moduli (`0x2b8`, `0x4c4`, `0x6d0`) in `spft6
 Private exponent extraction from the 2048-bit RSA keys is computationally infeasible.
 
 ## 4. Phoenix Service Tool v10.6.0 Server Routing (`Observed`)
-- Selecting `Xiaomi 14T (degas)` triggers `Xiaomi MTK V6 New Sec` (`10` credits, `OFFLINE` -> `Checking server... FAIL ( Server Offline )`).
-- Online `Xiaomi MTK V6 Old Sec` (`4` credits) cannot clear `0x1203` on-chip BROM `0xE3` before DA upload even if `FACTORY-DEGAS-0801` ENG `DA_BR.bin` (no Stage-2 `sla_ex_cmd`) is loaded.
+- Selecting `Xiaomi 14T (degas)` triggers `Xiaomi MTK V6 New Sec` (`10` credits, `OFFLINE` -> `Checking server... FAIL ( Server Offline )`). On `phoenixservicetool.com` (`Server Status`, `2026-12-01`), `Xiaomi MTK V6 New Sec` is absent from all `15` web rows and prices diverge from desktop `v10.6.0` (`Assistant FRP` `10.00` web vs `8` app; `UBL India` `5.00` web vs `4` app).
+- Online `Xiaomi MTK V6 Old Sec` (`4` credits) cannot clear `0x1203` on-chip BROM `0xE3` before DA upload even with `FACTORY-DEGAS-0801` `ENG preloader_degas.bin` (`usbdl_vfy_da:disabled`, never runs while stuck in `0003` BROM) or `ENG DA_BR.bin` (`0xD7 -> 0x1D0D` before DA upload; no `degas` `Old Sec` model routing/server guarantee -> high risk of dropping `10 -> 6` credits). See `37-17-01-12-2026-old-sec-vs-new-sec-eng-audit.md`.

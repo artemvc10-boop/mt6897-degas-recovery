@@ -1,6 +1,6 @@
 # MASTER PROGRESS — Xiaomi 14T (degas / MT6897) Recovery
 
-**Last updated:** 2026-12-03
+**Last updated:** 2026-12-04
 **Target:** Xiaomi 14T (`degas`), MediaTek `MT6897` (`hw_code=0x1203`, `hw_sub_code=0x8a00`, `hw_ver=0xca00`)
 **Cross-reference:** [`k4lp/mt6897-unlock-attempt`](https://github.com/k4lp/mt6897-unlock-attempt)
 
@@ -38,7 +38,7 @@ All local firmware, cryptographic, official-tool reverse-engineering, and live r
 | **1** | `SP_Flash_Tool_V6` + `account_auth.exe` RE & live `COM8` test | **DONE** | See `08-22-30-11-2026-account-auth-certifieduser-and-live-com8.md` |
 | **2** | Audit `k4lp/mt6897-unlock-attempt` & public CVEs | **DONE** | See `16-22-30-11-2026-mt6897-repo-audit-and-public-cves.md` |
 | **3** | Live `watch_degas_usb.py` transient PID check + `probe_brom_readonly.py` full read sweep | **DONE** | See `48-22-30-11-2026-live-usb-watch-and-brom-readonly-results.md` (`0003`-only, `0xDA` `0x1D1A`, `0xD0`/`0xD1` `0x1D08`, `0xE3` `clen=16`) |
-| **4** | Authorized DA session / GPT / Partition recovery | **BLOCKED** | Requires `0xE3` SLA signature (ASC/service) or Preloader/BROM entry |
+| **4** | Authorized DA session / GPT / Partition recovery | **DONE (ALIVE)** | Recovered & booted cleanly on slot `_b` over ADB (`degas` / `2406APNFAG`, `OPLUS` Android 17 port) — see `08-22-04-12-2026-degas-alive-adb-oplus-port.md` |
 
 ---
 
@@ -130,3 +130,4 @@ All local firmware, cryptographic, official-tool reverse-engineering, and live r
 - `33-01-03-12-2026-eng-preloader-mix-risk-and-usbdl-verify.md` — Disassembled `ENG preloader_degas.bin` (`20240801`) `0x207d468` (`usbdl_verify_enabled`) & `0x2086878..0x20868a0` (`0x11e80060` eFuses) and compared against `OS3.0.305.0` (`20260916`) `preloader_degas.bin`: confirmed why mixing 2024 ENG Preloader into the paid 1-shot `OS3.0.305.0` recovery risks `ARB`/TEE/`lk` mismatch, and why homogeneous `full_ab_os305` (`Download Only`, preserving unlocked bootloader -> free Fastboot) must be used instead.
 - `14-19-03-12-2026-dec03-live-status-and-typhon-recheck.md` — Rechecked live `2026-12-03 19:13 +07:00` status: `Typhon Tool` `NEW MTK V6` (`10 / 20 credits`) remains continuously `Operational` (`Dec 3, 07:13`, Plati `[6472878]` `100 RUB/cr` -> `2,000 RUB` for `20` cr), while `@PhoenixServiceToolUpdates` still lacks `New Sec` (`ONLINE` -> `OFFLINE` on live Account refresh), `@XiaomiRepairToolofficial` is `Remote Only`, and `@bdauthstatus` posted only `FRP 25 Crd Online`; also documented why a missing external physical button does not affect BROM flashing (`COM` `0E8D:0003`) or recovery economics.
 - `22-19-03-12-2026-xrt-remote-only-and-ru-payment-check.md` — Audited `xiaomirepairtool.com/server-status.php` (`0` online servers publicly), `reseller.php` (`0` explicit RU/CIS resellers), `/buy-credits.php` (login-gated; `support.php` `404`), and `@XiaomiRepairToolofficial` (`GSMBrand.com` Binance USDT partner + `@XRTSupportOfficial` `Remote Only`); prepared technical + RU-payment inquiry template for `@XRTSupportOfficial`.
+- `08-22-04-12-2026-degas-alive-adb-oplus-port.md` — Verified over Windows PnP (`VID_2717&PID_FF48`, `OPLUS MTP Device` + `Android Composite ADB Interface`) and `adb shell getprop` that `degas` (`2406APNFAG`, `mt6897`, active slot `_b`) is **alive and booted** into Android 17 `OPLUS`/`ColorOS` (`PLG110_17.0.0.105(CN01)`).

@@ -1,6 +1,6 @@
 # MASTER PROGRESS — Xiaomi 14T (degas / MT6897) Recovery
 
-**Last updated:** 2026-12-04
+**Last updated:** 2026-12-13
 **Target:** Xiaomi 14T (`degas`), MediaTek `MT6897` (`hw_code=0x1203`, `hw_sub_code=0x8a00`, `hw_ver=0xca00`)
 **Cross-reference:** [`k4lp/mt6897-unlock-attempt`](https://github.com/k4lp/mt6897-unlock-attempt)
 
@@ -133,3 +133,4 @@ All local firmware, cryptographic, official-tool reverse-engineering, and live r
 - `08-22-04-12-2026-degas-alive-adb-oplus-port.md` — Verified over Windows PnP (`VID_2717&PID_FF48`, `OPLUS MTP Device` + `Android Composite ADB Interface`) and `adb shell getprop` that `degas` (`2406APNFAG`, `mt6897`, active slot `_b`) is **alive and booted** into Android 17 `OPLUS`/`ColorOS` (`PLG110_17.0.0.105(CN01)`).
 - `10-22-04-12-2026-phoenix-support-recovery-verified.md` — Documented final recovery path: Phoenix support briefly brought `MTK V6 New Sec` online (`10` existing credits), single-attempt flash (without `USBPcap`) restored boot logo & slot `_b`, confirming zero UFS hardware damage; added `security/SLA/working/README.md`.
 - `17-22-04-12-2026-phoenix-flash-screenshot-and-log-check.md` — Audited `<LOCAL_APPDATA>\PhoenixTool`, `<PROGRAMDATA>\SP_FT_Logs`, and `<PROGRAMDATA>\SP_FT_V6_Logs` (`0` persistent `2026-12-04` flash logs saved on disk) and documented the verified `COM9` Phoenix flash partition progression (`spmfw_b`..`logo_b`..`tee_b` -> `super`) from the live recovery screenshot.
+- `52-18-13-12-2026-magisk-to-kernelsu-next-susfs.md` — Migrated live `degas` (slot `_b`, Android 17 port) from Magisk `31.1` to GKI `6.1.138-android14-Wild` (KernelSU Next `v3.4.2` + SuSFS `v2.4.0`), restored stock `init_boot_b` (`934bc152...`), verified SHA-256 readback on both partitions, installed spoofed KSU-Next Manager, and staged `susfs4ksu` / `ZygiskNext` / `TrickyStore` / `PlayIntegrityFork` modules.
